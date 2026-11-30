@@ -1,0 +1,26 @@
+{
+  "finalUrls": ["https://www.example.com/commercial-hvac-repair"],
+  "path1": "hvac-repair",
+  "path2": "commercial",
+  "headlines": [
+    {"text": "Commercial HVAC Repair"},
+    {"text": "Rooftop Unit Repair & Service"},
+    {"text": "Same-Day Service Available"},
+    {"text": "Licensed Technicians On Call"},
+    {"text": "4.9 Stars, 300+ Reviews"},
+    {"text": "Serving Mid-Size Businesses"},
+    {"text": "Fixed Pricing Before We Start"},
+    {"text": "Maintenance Plans, No Lock-In"},
+    {"text": "Cooling Down? Call Us Today"},
+    {"text": "Free On-Site Estimate"},
+    {"text": "Chiller & Boiler Repair"},
+    {"text": "24/7 Emergency Dispatch"},
+    {"text": "Get a Quote in 1 Business Day"}
+  ],
+  "descriptions": [
+    {"text": "Rooftop units, chillers and boilers repaired by licensed technicians. Same-day service."},
+    {"text": "Know the price before work starts. Month-to-month maintenance plans with no lock-in."},
+    {"text": "Our dispatch line is staffed 24/7 for commercial cooling and heating failures."},
+    {"text": "Request a free on-site estimate and get a written quote within one business day."}
+  ]
+}

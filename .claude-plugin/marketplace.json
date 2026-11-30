@@ -1,0 +1,17 @@
+{
+  "name": "google-ads-skill",
+  "owner": {
+    "name": "Machina",
+    "url": "https://wearemachina.com"
+  },
+  "metadata": {
+    "description": "Run Google Ads from your coding agent: account audits, search-term cleanup, Keyword Planner research, ad copy checks and dry-run-first changes, with Search Console and GA4 checks."
+  },
+  "plugins": [
+    {
+      "name": "google-ads",
+      "source": "./",
+      "description": "Run Google Ads from your coding agent: account audits, search-term cleanup, Keyword Planner research, ad copy checks and dry-run-first changes, with Search Console and GA4 checks."
+    }
+  ]
+}

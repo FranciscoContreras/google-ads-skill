@@ -1,22 +1,25 @@
 #!/usr/bin/env python3
-"""research_vault.py — Ad Library Intelligence, Human VoC Harvester & RSA Copy Linter.
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
+"""research_vault.py - ad library research, buyer-language harvesting and an RSA copy linter.
 
-"Good artists borrow, great artists steal."
-High-converting campaigns are won in research BEFORE a single keyword or headline
-is uploaded. This engine provides three built-in capabilities:
+High-converting campaigns are won in research before a single keyword or headline
+is uploaded. Three capabilities:
 
-  1. `ad-libraries`: Generates deep-linked public Ad Library URLs (Google Ads
+  1. `ad-libraries`: generates deep-linked public Ad Library URLs (Google Ads
      Transparency Center, Meta Ad Library, LinkedIn Ad Library, TikTok Creative
-     Center) plus a structured browser-automation extraction schema for stealing
-     proven market angles, offers, and landing-page structures ethically.
-  2. `mine-anecdotes`: Pulls real, unvarnished human buyer language from public
-     discussion APIs (Reddit JSON & Hacker News Algolia) so ad copy echoes what
-     frustrated customers actually say, never synthetic corporate filler.
-  3. `lint-rsa`: Deterministic Google Ads RSA policy & human-conversion linter.
-     Enforces exact 30/90/15 character limits, Google exclamation/caps policies,
-     anti-POOR pinning rules, and bans robotic AI-slop words.
+     Center) plus a structured schema for recording what competitors run:
+     proven angles, offers and landing-page structure.
+  2. `mine-anecdotes`: pulls buyer language from public discussion APIs (Reddit
+     JSON and Hacker News Algolia) so ad copy echoes what customers actually say.
+  3. `lint-rsa`: deterministic Responsive Search Ad checker. Enforces the 30/90/15
+     character limits, the exclamation-mark rule, duplicate headlines, https
+     final URLs and a list of buzzwords. Accepts one RSA spec, a list of specs,
+     or a mutate-operations file (every `responsiveSearchAd` found is linted).
 
-Zero third-party dependencies (Python 3.10+ stdlib).
+Zero third-party dependencies (Python 3.11+ stdlib).
 """
 
 from __future__ import annotations
@@ -31,7 +34,10 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-# Words that scream "robotic ad copy" and kill click-through & trust
+if sys.version_info < (3, 11):  # noqa: UP036
+    sys.exit(f"google-ads-skill needs Python 3.11+ (found {sys.version_info[0]}.{sys.version_info[1]}).")
+
+# Buzzwords that read as generic marketing filler
 SLOP_WORDS = {
     "unlock",
     "elevate",
@@ -61,12 +67,13 @@ SLOP_WORDS = {
 
 PROOF_RE = re.compile(r"(\d+(?:\.\d+)?[%xX★*]|\$\d+|\b\d{2,}[,+]?|\b24/7\b|\b#\d+\b)")
 RISK_REVERSAL_RE = re.compile(
-    r"\b(no lock-in|month-to-month|same-day|same day|free|guarantee|guaranteed|cancel anytime|you own|fixed fee|upfront)\b",
+    r"\b(no lock-in|month-to-month|same-day|same day|free|guarantee|guaranteed|cancel anytime|you own|fixed "
+    r"fee|upfront)\b",
     re.I,
 )
 
 
-# ---------------------------------------------------------------- 1. Free Ad Libraries
+# ---------------------------------------------------------------- Free Ad Libraries
 
 
 def build_ad_library_dossier(
@@ -116,29 +123,33 @@ def build_ad_library_dossier(
         },
         "competitor_targets": comp_targets,
         "browser_extraction_protocol": [
-            "1. LONGEVITY FILTER: Sort/filter for ads running >= 60 days. Advertisers kill losing ads fast; old active ads print money.",
-            "2. HOOK ANATOMY: Record the exact first 30 characters — do they lead with price, speed ('Same-Day'), credential ('Licensed #'), or enemy ('No 12-Month Contracts')?",
-            "3. OFFER & FRICTION: Open the ad's live landing URL — count form fields above the fold, check click-to-call placement, and inspect what happens AFTER submit.",
-            "4. GAP STEALING: Steal the proven structural mechanism (e.g. concrete proof + zero-lock-in offer), then beat every generic claim they make with a verifiable number.",
+            "Longevity filter: look at ads that have been running 60 days or more; advertisers tend to stop losing "
+            "ads quickly (a rule of thumb, not a Google rule).",
+            "Hook anatomy: record the first 30 characters of each headline. Do they lead with price, speed "
+            "('Same-Day'), a credential ('Licensed #') or a pain point ('No 12-Month Contracts')?",
+            "Offer and friction: open the live landing URL, count form fields above the fold, check where "
+            "click-to-call sits, and see what happens after submit.",
+            "Gaps: note the structural mechanism that works (for example concrete proof plus a no-lock-in offer), "
+            "then replace each generic claim with a verifiable number of your own.",
         ],
         "required_dossier_schema": {
             "competitor": "string",
             "longest_running_hooks": ["<=30 char observed hook patterns"],
             "dominant_offer": "string (e.g. Free Inspection / Teardown / $X Off)",
-            "landing_page_weakness_to_exploit": "string (e.g. slow 9-field form, stock photos, hidden pricing)",
-            "stolen_and_upgraded_angle": "string",
+            "landing_page_weakness": "string (e.g. slow 9-field form, stock photos, hidden pricing)",
+            "improved_angle": "string",
         },
     }
 
 
-# ---------------------------------------------------------------- 2. Human Anecdotal VoC Mining
+# ---------------------------------------------------------------- Buyer-language (VoC) mining
 
 
 def _fetch_json(url: str) -> Any:
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "ad-ex-machina-research/1.0 (public-voc-harvester)",
+            "User-Agent": "google-ads-skill-research/1.0 (public-voc-harvester)",
             "Accept": "application/json",
         },
     )
@@ -147,12 +158,12 @@ def _fetch_json(url: str) -> Any:
 
 
 def mine_public_anecdotes(query: str, limit: int = 15) -> dict[str, Any]:
-    """Pull real human phrasing from public Hacker News Algolia & Reddit JSON search."""
+    """Pull buyer phrasing from public Hacker News Algolia and Reddit JSON search."""
     q_enc = urllib.parse.quote_plus(query)
     anecdotes: list[dict[str, str]] = []
     errors: list[str] = []
 
-    # Source A: Hacker News Algolia API (fast, public, zero auth, rich B2B/software/agency rants)
+    # Source A: Hacker News Algolia API (fast, public, zero auth, B2B and software discussion)
     try:
         hn_url = f"https://hn.algolia.com/api/v1/search?query={q_enc}&tags=comment&hitsPerPage={min(limit, 20)}"
         hn_data = _fetch_json(hn_url)
@@ -197,18 +208,18 @@ def mine_public_anecdotes(query: str, limit: int = 15) -> dict[str, Any]:
         "anecdotes": anecdotes[: limit * 2],
         "network_notes": errors,
         "copywriting_synthesis_prompt": (
-            "Extract: (1) exact words buyers use when angry at their current provider, "
+            "Extract: (1) the exact words buyers use when unhappy with their current provider, "
             "(2) the urgent trigger moment that made them search today, and "
             "(3) what makes them distrust ads in this category. Turn those into <=30-char headlines."
         ),
     }
 
 
-# ---------------------------------------------------------------- 3. Human-First RSA Copy Linter
+# ---------------------------------------------------------------- RSA copy linter
 
 
 def lint_rsa_payload(rsa: dict[str, Any]) -> dict[str, Any]:
-    """Validate an RSA spec against Google Ads technical limits, policy rules & human-copy standards.
+    """Validate an RSA spec against Google Ads limits, policy rules and the buzzword list.
 
     Expected input shape:
       {
@@ -228,22 +239,18 @@ def lint_rsa_payload(rsa: dict[str, Any]) -> dict[str, Any]:
     hard_errors: list[str] = []
     warnings: list[str] = []
 
-    headlines: list[dict[str, str]] = [
-        {"text": h} if isinstance(h, str) else dict(h) for h in raw_headlines
-    ]
-    descriptions: list[dict[str, str]] = [
-        {"text": d} if isinstance(d, str) else dict(d) for d in raw_descriptions
-    ]
+    headlines: list[dict[str, str]] = [{"text": h} if isinstance(h, str) else dict(h) for h in raw_headlines]
+    descriptions: list[dict[str, str]] = [{"text": d} if isinstance(d, str) else dict(d) for d in raw_descriptions]
 
     if not (3 <= len(headlines) <= 15):
         hard_errors.append(f"RSA requires 3..15 headlines; got {len(headlines)}.")
     elif len(headlines) < 10:
-        warnings.append(f"Only {len(headlines)} headlines supplied — target 12..15 distinct headlines for GOOD/EXCELLENT Ad Strength.")
+        warnings.append(f"Only {len(headlines)} headlines supplied; aim for 12 to 15 distinct headlines.")
 
     if not (2 <= len(descriptions) <= 4):
         hard_errors.append(f"RSA requires 2..4 descriptions; got {len(descriptions)}.")
     elif len(descriptions) < 4:
-        warnings.append(f"Only {len(descriptions)} descriptions supplied — use all 4 slots (<=90 chars each).")
+        warnings.append(f"Only {len(descriptions)} descriptions supplied; use all 4 slots (up to 90 characters each).")
 
     if len(path1) > 15:
         hard_errors.append(f"path1 '{path1}' is {len(path1)} chars (Google Ads hard limit is 15).")
@@ -269,7 +276,9 @@ def lint_rsa_payload(rsa: dict[str, Any]) -> dict[str, Any]:
         if len(txt) > 30:
             hard_errors.append(f"Headline #{idx} '{txt}' is {len(txt)} chars (max 30).")
         if "!" in txt:
-            hard_errors.append(f"Headline #{idx} '{txt}' contains '!' — Google Ads disapproves exclamation marks in headlines.")
+            hard_errors.append(
+                f"Headline #{idx} '{txt}' contains '!'; Google Ads disapproves exclamation marks in headlines."
+            )
         low = txt.lower()
         if low in seen_h:
             hard_errors.append(f"Duplicate headline #{idx}: '{txt}'.")
@@ -280,14 +289,19 @@ def lint_rsa_payload(rsa: dict[str, Any]) -> dict[str, Any]:
 
         for slop in SLOP_WORDS:
             if re.search(rf"\b{re.escape(slop)}\b", low):
-                hard_errors.append(f"Headline #{idx} '{txt}' contains synthetic buzzword '{slop}' — rewrite in concrete human language.")
+                hard_errors.append(f"Headline #{idx} '{txt}' contains buzzword '{slop}'; rewrite in concrete language.")
         if "—" in txt:
-            warnings.append(f"Headline #{idx} '{txt}' uses an em-dash ('—') — wastes scarce char width and reads synthetic; prefer '&', ',', or ':'.")
+            warnings.append(
+                f"Headline #{idx} '{txt}' uses an em-dash; it spends scarce character width. Prefer '&', ',' or ':'."
+            )
 
-        # Check ALL-CAPS words (>4 letters, excluding common acronyms)
+        # ALL-CAPS check is a heuristic: words of 5+ capitals that are not common acronyms
         for word in re.findall(r"\b[A-Z]{5,}\b", txt):
-            if word not in {"HTTPS", "HVAC", "HIPAA", "SOCII", "SAAS", "ROAS", "GPDR", "CCPA"}:
-                hard_errors.append(f"Headline #{idx} '{txt}' contains ALL-CAPS word '{word}' (Google Editorial policy violation).")
+            if word not in {"HTTPS", "HVAC", "HIPAA", "SAAS", "ROAS", "GDPR", "CCPA"}:
+                hard_errors.append(
+                    f"Headline #{idx} '{txt}' contains ALL-CAPS word '{word}' (heuristic: Google's editorial rules "
+                    f"restrict gimmicky capitalisation)."
+                )
 
         if PROOF_RE.search(txt):
             proof_hits += 1
@@ -296,8 +310,8 @@ def lint_rsa_payload(rsa: dict[str, Any]) -> dict[str, Any]:
 
     if h1_pins == 1:
         warnings.append(
-            "Exactly 1 headline is pinned to HEADLINE_1 — Google's Ad Strength grader penalizes single-pin RSAs to POOR. "
-            "Either unpin or pin 2–3 distinct keyword-aligned headlines to HEADLINE_1."
+            "Only one headline is pinned (HEADLINE_1): pinning one headline cuts the combinations Google can test "
+            "and usually lowers ad strength. Unpin it, or pin several alternatives to the same position."
         )
 
     for idx, d in enumerate(descriptions, start=1):
@@ -308,22 +322,26 @@ def lint_rsa_payload(rsa: dict[str, Any]) -> dict[str, Any]:
         if len(txt) > 90:
             hard_errors.append(f"Description #{idx} is {len(txt)} chars (max 90): '{txt}'")
         if txt.count("!") > 1:
-            hard_errors.append(f"Description #{idx} contains multiple '!' characters (policy violation).")
+            hard_errors.append(f"Description #{idx} contains multiple '!' characters (Google Ads policy).")
         low = txt.lower()
         for slop in SLOP_WORDS:
             if re.search(rf"\b{re.escape(slop)}\b", low):
-                hard_errors.append(f"Description #{idx} contains synthetic buzzword '{slop}' — replace with specific proof or outcome.")
+                hard_errors.append(
+                    f"Description #{idx} contains buzzword '{slop}'; replace it with specific proof or an outcome."
+                )
         if PROOF_RE.search(txt):
             proof_hits += 1
         if RISK_REVERSAL_RE.search(txt):
             risk_hits += 1
 
     if proof_hits == 0:
-        warnings.append("Zero concrete proof numbers found (ratings, review counts, timeframes, % lift, license #). Specific numbers beat adjectives.")
+        warnings.append(
+            "No concrete proof numbers found (ratings, review counts, timeframes). Specific numbers beat adjectives."
+        )
     if risk_hits == 0:
-        warnings.append("Zero risk-reversal / speed cues found (e.g. 'Same-Day', 'Month-to-Month', 'Free Inspection').")
+        warnings.append("No risk-reversal or speed cues found (e.g. 'Same-Day', 'Month-to-Month', 'Free Quote').")
 
-    # Compute Human Conversion Score (0..100)
+    # Copy score (0..100): a simple heuristic, not a Google metric
     score = 100
     score -= len(hard_errors) * 20
     score -= len(warnings) * 7
@@ -343,24 +361,92 @@ def lint_rsa_payload(rsa: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# ---------------------------------------------------------------- RSA discovery
+
+
+def _collect_rsas(node: Any, parent_ad: dict[str, Any] | None, out: list[dict[str, Any]]) -> None:
+    """Walk any JSON structure and collect every `responsiveSearchAd` with its sibling finalUrls."""
+    if isinstance(node, dict):
+        rsa = node.get("responsiveSearchAd")
+        if isinstance(rsa, dict):
+            spec = dict(rsa)
+            if "finalUrls" not in spec:
+                spec["finalUrls"] = node.get("finalUrls", [])
+            out.append(spec)
+        for value in node.values():
+            if isinstance(value, dict | list):
+                _collect_rsas(value, node, out)
+    elif isinstance(node, list):
+        for item in node:
+            _collect_rsas(item, parent_ad, out)
+
+
+def _is_rsa_spec(obj: Any) -> bool:
+    return isinstance(obj, dict) and ("headlines" in obj or "descriptions" in obj)
+
+
+def find_rsas(data: Any) -> list[tuple[str, dict[str, Any]]]:
+    """Return (label, rsa_spec) pairs from a spec, a list of specs, or a mutate-operations payload."""
+    if isinstance(data, dict) and isinstance(data.get("mutateOperations"), list):
+        data = data["mutateOperations"]
+
+    if _is_rsa_spec(data):
+        return [("rsa", data)]
+
+    found: list[tuple[str, dict[str, Any]]] = []
+    if isinstance(data, list):
+        for idx, item in enumerate(data):
+            if _is_rsa_spec(item):
+                found.append((f"rsa[{idx}]", item))
+                continue
+            specs: list[dict[str, Any]] = []
+            _collect_rsas(item, None, specs)
+            for n, spec in enumerate(specs):
+                label = f"operation {idx}" if len(specs) == 1 else f"operation {idx} (rsa {n})"
+                found.append((label, spec))
+    elif isinstance(data, dict):
+        specs = []
+        _collect_rsas(data, None, specs)
+        found.extend((f"rsa[{n}]", spec) for n, spec in enumerate(specs))
+    return found
+
+
 # ---------------------------------------------------------------- CLI
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Ad Ex Machina — Ad Library Research, VoC Harvester & Human RSA Linter.")
+    p = argparse.ArgumentParser(
+        description="google-ads-skill: ad library research, buyer-language harvesting and an RSA copy linter."
+    )
     sub = p.add_subparsers(dest="command", required=True)
 
-    sp_lib = sub.add_parser("ad-libraries", help="Generate deep-linked free Ad Library URLs & extraction schema")
-    sp_lib.add_argument("--vertical", required=True, help="Core market vertical, e.g. 'emergency pest control' or 'b2b seo agency'")
+    sp_lib = sub.add_parser("ad-libraries", help="Generate deep-linked free Ad Library URLs and a recording schema")
+    sp_lib.add_argument(
+        "--vertical", required=True, help="Core market vertical, e.g. 'commercial hvac repair' or 'b2b seo agency'"
+    )
     sp_lib.add_argument("--competitors", default="", help="Comma-separated competitor domains or brand names")
     sp_lib.add_argument("--country", default="US", help="2-letter ISO country code (default: US)")
 
-    sp_voc = sub.add_parser("mine-anecdotes", help="Harvest real human buyer complaints & phrasing from public forums")
-    sp_voc.add_argument("--query", required=True, help="Buyer pain query, e.g. 'fired seo agency' or 'termite tenting cost'")
+    sp_voc = sub.add_parser(
+        "mine-anecdotes", help="Collect buyer complaints and phrasing from public forums (calls Reddit and Hacker News)"
+    )
+    sp_voc.add_argument(
+        "--query", required=True, help="Buyer pain query, e.g. 'fired seo agency' or 'commercial hvac repair cost'"
+    )
     sp_voc.add_argument("--limit", type=int, default=10)
 
-    sp_lint = sub.add_parser("lint-rsa", help="Validate RSA JSON against char limits, Google policy & anti-slop rules")
-    sp_lint.add_argument("rsa_file", help="Path to JSON file containing RSA headlines/descriptions/paths/finalUrls (or '-')")
+    sp_lint = sub.add_parser(
+        "lint-rsa",
+        help="Check RSAs against character limits, Google policy and the buzzword list",
+        description=(
+            "Accepts one RSA spec object, a list of specs, or a mutate-operations file. "
+            "For a mutate file every responsiveSearchAd found is linted and labelled by operation index. "
+            "Exit code is 0 only if every RSA passes."
+        ),
+    )
+    sp_lint.add_argument(
+        "rsa_file", help="Path to a JSON file (RSA spec, list of specs, or mutate operations), or '-' for stdin"
+    )
 
     return p
 
@@ -381,10 +467,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "lint-rsa":
         raw = Path(args.rsa_file).read_text(encoding="utf-8") if args.rsa_file != "-" else sys.stdin.read()
         data = json.loads(raw)
-        items = data if isinstance(data, list) else [data]
-        results = [lint_rsa_payload(item) for item in items]
+        pairs = find_rsas(data)
+        if not pairs:
+            print("error: no RSA spec or responsiveSearchAd found in the input.", file=sys.stderr)
+            return 1
+        results = [{"label": label, **lint_rsa_payload(spec)} for label, spec in pairs]
         all_passed = all(r["passed"] for r in results)
-        print(json.dumps(results if isinstance(data, list) else results[0], indent=2))
+        single = len(results) == 1 and results[0]["label"] == "rsa"
+        print(json.dumps(results[0] if single else results, indent=2))
         return 0 if all_passed else 1
 
     return 1

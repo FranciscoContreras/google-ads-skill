@@ -1,0 +1,10 @@
+{
+  "name": "google-ads",
+  "version": "1.0.0",
+  "description": "Run Google Ads from your coding agent: account audits, search-term cleanup, Keyword Planner research, ad copy checks and dry-run-first changes, with Search Console and GA4 checks.",
+  "author": { "name": "Machina", "url": "https://wearemachina.com" },
+  "homepage": "https://github.com/FranciscoContreras/google-ads-skill",
+  "repository": "https://github.com/FranciscoContreras/google-ads-skill",
+  "license": "MIT",
+  "keywords": ["google-ads", "ppc", "paid-search", "keyword-planner", "search-console", "ga4", "ad-copy", "agent-skills"]
+}

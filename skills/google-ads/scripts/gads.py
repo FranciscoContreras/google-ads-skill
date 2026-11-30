@@ -1,43 +1,59 @@
 #!/usr/bin/env python3
-"""gads.py — Ad Ex Machina Google Ads & Keyword Planner Engine.
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
+"""gads.py - Google Ads and Keyword Planner CLI.
 
-Zero third-party dependencies (Python 3.10+ stdlib). Speaks directly to the
-Google Ads REST API (`searchStream`, `mutate`, `KeywordPlanIdeaService`, and
-`ConversionUploadService`) with built-in rate-limit shielding:
+Zero third-party dependencies (Python 3.11+ stdlib). Speaks directly to the Google
+Ads REST API (`searchStream`, `mutate`, `KeywordPlanIdeaService` and
+`ConversionUploadService`) with built-in rate-limit handling:
 
-  1. Persistent dual token-bucket limiter (general GAQL/mutate vs Keyword Planner's
-     strict ~1 QPS ceiling) shared across parallel agent invocations.
-  2. Exponential backoff with full jitter + `Retry-After` / `retryDelay` parsing,
-     separating transient 429/503 retries from permanent quota/policy errors.
-  3. `googleAds:searchStream` single-call streaming reads (1 API operation for
-     50,000 rows instead of 50 paged calls).
-  4. Optional read-through TTL disk cache (`~/.cache/ad-ex-machina/`, chmod 0700).
-  5. Mandatory `validateOnly: true` dry-run before every live `--apply` mutation.
-  6. Git-boundary credential guard: refuses to load any credential file located
-     inside a Git working tree.
+  1. Persistent token-bucket limiter (general GAQL/mutate vs Keyword Planner's
+     ~1 request/second ceiling) shared across parallel agent invocations.
+  2. Exponential backoff with full jitter plus `Retry-After` / `retryDelay` parsing,
+     separating transient 429/503 retries from permanent quota and policy errors.
+  3. `googleAds:searchStream` reads: one request for the whole result set. Each
+     search or searchStream request counts as one operation against the daily
+     quota; next-page requests with a valid page token do not count.
+  4. Optional read-through TTL disk cache (`$XDG_CACHE_HOME/google-ads-skill`,
+     default `~/.cache/google-ads-skill`, mode 0700).
+  5. A `validateOnly: true` dry run before every live `--apply` mutation.
+  6. Git-boundary credential guard: refuses to load a credential file located
+     inside a Git work tree.
 
-Credentials live ONLY outside repositories in `~/.google-ads.yaml` (chmod 600)
-plus either dedicated Desktop OAuth credentials or `gcloud auth application-default login`.
+Access belongs to the Google Cloud project of the OAuth client. Developer tokens
+were retired on 2026-09-09 and are neither required nor sent. Run `gads.py
+onboarding` for the setup steps and `gads.py auth` to create the refresh token.
+
+Credentials live only outside repositories, in `~/.google-ads.yaml` (mode 0600), or
+in the GOOGLE_ADS_* environment variables, or in `gcloud auth application-default`.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
+import http.server
 import json
 import os
 import random
 import re
-import stat
+import secrets
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import webbrowser
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
+
+if sys.version_info < (3, 11):  # noqa: UP036
+    sys.exit(f"google-ads-skill needs Python 3.11+ (found {sys.version_info[0]}.{sys.version_info[1]}).")
 
 # Sibling import for secret boundary checks
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -47,28 +63,51 @@ import secret_guard  # noqa: E402
 
 HOME = Path.home()
 DEFAULT_CONFIG_PATH = Path(os.environ.get("GOOGLE_ADS_CONFIGURATION_FILE_PATH", str(HOME / ".google-ads.yaml")))
-ADC_PATH = Path(os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", str(HOME / ".config" / "gcloud" / "application_default_credentials.json")))
-CACHE_DIR = Path(os.environ.get("AD_EX_MACHINA_CACHE_DIR", str(HOME / ".cache" / "ad-ex-machina")))
+ADC_PATH = Path(
+    os.environ.get(
+        "GOOGLE_APPLICATION_CREDENTIALS", str(HOME / ".config" / "gcloud" / "application_default_credentials.json")
+    )
+)
+
+
+def default_cache_dir() -> Path:
+    """$XDG_CACHE_HOME/google-ads-skill, defaulting to ~/.cache/google-ads-skill."""
+    cache_home = os.environ.get("XDG_CACHE_HOME", "").strip()
+    base = Path(cache_home) if cache_home else Path.home() / ".cache"
+    return base / "google-ads-skill"
+
+
+CACHE_DIR = default_cache_dir()
 TOKEN_CACHE = CACHE_DIR / "oauth_token.json"
 VERSION_CACHE = CACHE_DIR / "api_version.json"
 RATE_STATE_FILE = CACHE_DIR / "rate_buckets.json"
 QUERY_CACHE_DIR = CACHE_DIR / "queries"
 
 ADWORDS_SCOPE = "https://www.googleapis.com/auth/adwords"
+GSC_SCOPE = "https://www.googleapis.com/auth/webmasters.readonly"
+GA4_SCOPE = "https://www.googleapis.com/auth/analytics.readonly"
+AUTH_URI = "https://accounts.google.com/o/oauth2/v2/auth"
+TOKEN_URI = "https://oauth2.googleapis.com/token"
 API_HOST = "https://googleads.googleapis.com"
-CANDIDATE_VERSIONS = [f"v{n}" for n in range(28, 17, -1)]
+# Google releases a new API version roughly quarterly; v26 is current. Probe newest first.
+CANDIDATE_VERSIONS = [f"v{n}" for n in range(27, 17, -1)]
+OVERVIEW_URL = "https://console.cloud.google.com/google/ads-apis/overview"
+EXAMPLE_CONFIG = SCRIPT_DIR.parent / "assets" / "google-ads.yaml.example"
 
 # Conservative token-bucket ceilings so agents never trip 429 RESOURCE_EXHAUSTED
 RATE_BUCKETS = {
-    "general": {"capacity": 15.0, "refill_per_sec": 3.0},          # Smooths bursts across parallel subagents
+    "general": {"capacity": 15.0, "refill_per_sec": 3.0},  # Smooths bursts across parallel subagents
     "keyword_planner": {"capacity": 2.0, "refill_per_sec": 0.75},  # Google enforces ~1 QPS on KeywordPlanIdeaService
-    "mutate": {"capacity": 5.0, "refill_per_sec": 1.0},            # Encourages batched atomic mutates
+    "mutate": {"capacity": 5.0, "refill_per_sec": 1.0},  # Encourages batched atomic mutates
 }
 
+MAX_MUTATE_OPERATIONS = 5000  # self-imposed; Google allows up to 10,000 operations per mutate request
 RETRYABLE_HTTP_CODES = {408, 429, 500, 502, 503, 504}
 NON_RETRYABLE_ADS_CODES = {
-    "DEVELOPER_TOKEN_NOT_APPROVED",
-    "DEVELOPER_TOKEN_INVALID",
+    "CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION",  # v25+: the Cloud project has no production access level
+    "CUSTOMER_NOT_ALLOWLISTED_FOR_THIS_FEATURE",  # e.g. UploadClickConversions since 2026-06-15
+    "DEVELOPER_TOKEN_NOT_APPROVED",  # older API versions
+    "DEVELOPER_TOKEN_INVALID",  # older API versions
     "USER_PERMISSION_DENIED",
     "CUSTOMER_NOT_ENABLED",
     "QUERY_ERROR",
@@ -78,10 +117,42 @@ NON_RETRYABLE_ADS_CODES = {
     "FIELD_MASK_ERROR",
 }
 
+# Plain fix-it text appended to the error summary when one of these codes comes back
+FIX_IT_MESSAGES = {
+    "CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION": (
+        "FIX: the Google Cloud project behind your OAuth client has no production access level for the Google Ads API "
+        "(Test access only works on test accounts). Apply for Basic access on the Google Ads API Overview page: "
+        + OVERVIEW_URL
+    ),
+    "CUSTOMER_NOT_ALLOWLISTED_FOR_THIS_FEATURE": (
+        "FIX: since 2026-06-15 UploadClickConversions only works for Cloud projects (or legacy tokens) that had "
+        "offline click "
+        "upload activity between 2025-12-17 and 2026-06-15. New integrations should use the Data Manager API. "
+        "This is not retryable."
+    ),
+}
+KEYWORD_PLANNER_ACCESS_NOTE = "Keyword Planner needs Basic or Standard access; Explorer cannot use it."
+
 WASTE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("diy_how_to", re.compile(r"\b(how to|diy|homemade|home remedy|make your own|free template|tutorial|vinegar|baking soda|essential oil)\b", re.I)),
-    ("academic_student", re.compile(r"\b(textbook|pdf|course|class|certification|internship|student|students|salary|jobs|hiring|careers|reddit|wikipedia)\b", re.I)),
-    ("free_seeker", re.compile(r"\b(free|cheap|cheapest|generator|maker|canva|wix|squarespace|wordpress plugin)\b", re.I)),
+    (
+        "diy_how_to",
+        re.compile(
+            r"\b(how to|diy|homemade|home remedy|make your own|free template|tutorial"
+            r"|vinegar|baking soda|essential oil)\b",
+            re.I,
+        ),
+    ),
+    (
+        "academic_student",
+        re.compile(
+            r"\b(textbook|pdf|course|class|certification|internship|student|students|salary|jobs|hiring|careers|reddit|wikipedia)\b",
+            re.I,
+        ),
+    ),
+    (
+        "free_seeker",
+        re.compile(r"\b(free|cheap|cheapest|generator|maker|canva|wix|squarespace|wordpress plugin)\b", re.I),
+    ),
     ("login_support", re.compile(r"\b(login|sign in|customer service phone|cancel subscription|portal)\b", re.I)),
 ]
 
@@ -133,7 +204,7 @@ def pretty_cid(cid: str) -> str:
 
 
 def parse_simple_yaml(text: str) -> dict[str, str]:
-    """Parse flat key: value YAML used by ~/.google-ads.yaml without PyYAML."""
+    """Parse the flat key: value YAML used by ~/.google-ads.yaml without PyYAML."""
     cfg: dict[str, str] = {}
     for raw in text.splitlines():
         line = raw.split("#", 1)[0].strip()
@@ -151,29 +222,24 @@ def load_config(config_path: Path = DEFAULT_CONFIG_PATH) -> dict[str, str]:
     if not ok:
         print(msg, file=sys.stderr)
 
-    # Allow pure environment-variable configuration in CI/serverless containers
-    env_token = os.environ.get("GOOGLE_ADS_DEVELOPER_TOKEN", "").strip()
     if not config_path.exists():
-        if env_token:
+        # Allow pure environment-variable configuration in CI/serverless containers
+        env_client = os.environ.get("GOOGLE_ADS_CLIENT_ID", "").strip()
+        env_refresh = os.environ.get("GOOGLE_ADS_REFRESH_TOKEN", "").strip()
+        if env_client and env_refresh:
             return {
-                "developer_token": env_token,
                 "login_customer_id": digits(os.environ.get("GOOGLE_ADS_LOGIN_CUSTOMER_ID", "")),
-                "client_id": os.environ.get("GOOGLE_ADS_CLIENT_ID", "").strip(),
+                "client_id": env_client,
                 "client_secret": os.environ.get("GOOGLE_ADS_CLIENT_SECRET", "").strip(),
-                "refresh_token": os.environ.get("GOOGLE_ADS_REFRESH_TOKEN", "").strip(),
+                "refresh_token": env_refresh,
             }
         raise ConfigError(
             f"No credential file found at {config_path}.\n"
-            "Run `python3 scripts/gads.py onboarding` for step-by-step API access & ~/.google-ads.yaml setup."
+            "Run `python3 gads.py onboarding` for the setup steps, then `python3 gads.py auth` to create the file."
         )
 
-    cfg = parse_simple_yaml(config_path.read_text(encoding="utf-8"))
-    if not cfg.get("developer_token") or "YOUR_" in cfg["developer_token"].upper():
-        raise ConfigError(
-            f"`developer_token` is missing or still a placeholder in {config_path}.\n"
-            "Run `python3 scripts/gads.py onboarding` for setup instructions."
-        )
-    return cfg
+    # `developer_token` is no longer needed (retired 2026-09-09); a leftover key is ignored.
+    return parse_simple_yaml(config_path.read_text(encoding="utf-8"))
 
 
 # ---------------------------------------------------------------- rate limiter & backoff
@@ -247,12 +313,18 @@ def _parse_google_ads_error(status: int, raw_body: str, headers: Any) -> ApiErro
                     summary_lines.append(f"  - {msg} [{tag}]" + (f" @ {loc}" if loc else ""))
                     if any(c in NON_RETRYABLE_ADS_CODES for c in code_vals):
                         retryable = False
+                    for c in code_vals:
+                        fix = FIX_IT_MESSAGES.get(c)
+                        if fix and fix not in summary_lines:
+                            summary_lines.append(fix)
                     # Daily Explorer/Basic operation cap (e.g. retryDelay >= 3600s) should fail fast, not hang
                     if "RESOURCE_EXHAUSTED" in code_vals or "RATE_EXCEEDED" in code_vals:
                         if retry_after and retry_after > 120:
                             retryable = False
                             summary_lines.append(
-                                f"  - QUOTA CEILING HIT (retryDelay={retry_after:.0f}s). Stop polling and upgrade Developer Token to Basic/Standard."
+                                f"  - QUOTA CEILING HIT (retryDelay={retry_after:.0f}s). Stop polling; the daily "
+                                f"operation limit "
+                                "for your access level is used up (Explorer 2,880, Basic 15,000 per day)."
                             )
                         else:
                             retryable = True
@@ -263,19 +335,25 @@ def _parse_google_ads_error(status: int, raw_body: str, headers: Any) -> ApiErro
     return ApiError(status=status, message=text, retryable=retryable, retry_after=retry_after)
 
 
+def is_permission_error(exc: ApiError) -> bool:
+    text = exc.message.upper()
+    return exc.status in (401, 403) or any(
+        marker in text
+        for marker in ("PERMISSION_DENIED", "USER_PERMISSION_DENIED", "AUTHORIZATION_ERROR", "NOT_APPROVED")
+    )
+
+
 # ---------------------------------------------------------------- OAuth & HTTP
 
 
 def oauth_credentials(cfg: dict[str, str]) -> tuple[dict[str, str], str]:
-    """Prefer dedicated Desktop OAuth credentials in ~/.google-ads.yaml; fall back to gcloud ADC."""
+    """Prefer the Desktop OAuth client and refresh token in ~/.google-ads.yaml; fall back to gcloud ADC."""
     if all(cfg.get(k) for k in ("client_id", "client_secret", "refresh_token")):
         return cfg, "dedicated_oauth_client"
     if not ADC_PATH.exists():
         raise ConfigError(
-            f"No OAuth client in ~/.google-ads.yaml and no ADC file at {ADC_PATH}.\n"
-            "Authorize with:\n"
-            "  gcloud auth application-default login \\\n"
-            "    --scopes=https://www.googleapis.com/auth/adwords,https://www.googleapis.com/auth/webmasters.readonly,https://www.googleapis.com/auth/analytics.readonly,https://www.googleapis.com/auth/cloud-platform"
+            f"No OAuth client and refresh token in ~/.google-ads.yaml and no ADC file at {ADC_PATH}.\n"
+            "Create them with: python3 gads.py auth --client-secret-file <downloaded client_secret JSON>"
         )
     adc = json.loads(ADC_PATH.read_text(encoding="utf-8"))
     if not adc.get("refresh_token"):
@@ -341,10 +419,9 @@ def api_call(
 
     for attempt in range(1, max_attempts + 1):
         acquire_rate_slot(bucket)
-        token = mint_access_token(cfg, force=(attempt > 1 and False))
+        token = mint_access_token(cfg)
         headers = {
             "Authorization": f"Bearer {token}",
-            "developer-token": cfg["developer_token"],
             "Content-Type": "application/json",
         }
         if login_cid:
@@ -413,7 +490,9 @@ def detect_version(cfg: dict[str, str], force: bool = False) -> str:
             # A non-404 (e.g. 400/403) proves the version endpoint itself exists!
             _write_private_json(VERSION_CACHE, {"version": candidate, "expires_at": time.time() + 86400})
             return candidate
-    raise ConfigError("Could not detect an active Google Ads API version (probed v28..v18).")
+    raise ConfigError(
+        "Could not detect an active Google Ads API version (probed v27..v18). Set `api_version` in the config."
+    )
 
 
 # ---------------------------------------------------------------- searchStream & caching
@@ -434,7 +513,7 @@ def search_stream(
     login_customer_id: str | None = None,
     cache_ttl: int = 0,
 ) -> list[dict[str, Any]]:
-    """Run GAQL via `googleAds:searchStream` — 1 API operation regardless of row count."""
+    """Run GAQL via `googleAds:searchStream`: one request (one operation) regardless of row count."""
     cid = digits(customer_id)
     if not cid:
         raise ConfigError("A 10-digit customer_id is required.")
@@ -442,7 +521,7 @@ def search_stream(
     normalized_q = " ".join(query.split())
     cache_file: Path | None = None
     if cache_ttl > 0:
-        digest = hashlib.sha256(f"{version}:{cid}:{normalized_q}".encode("utf-8")).hexdigest()[:24]
+        digest = hashlib.sha256(f"{version}:{cid}:{normalized_q}".encode()).hexdigest()[:24]
         cache_file = QUERY_CACHE_DIR / f"{cid}_{digest}.json"
         if cache_file.exists():
             try:
@@ -486,8 +565,11 @@ def atomic_mutate(
 ) -> dict[str, Any]:
     """Always run validateOnly=True first; apply live only when --apply is set."""
     cid = digits(customer_id)
-    if len(mutate_operations) > 5000:
-        raise ConfigError(f"Batch contains {len(mutate_operations)} operations; Google Ads caps atomic mutate at 5,000.")
+    if len(mutate_operations) > MAX_MUTATE_OPERATIONS:
+        raise ConfigError(
+            f"Batch contains {len(mutate_operations)} operations. This tool splits at {MAX_MUTATE_OPERATIONS:,}; "
+            "Google allows 10,000 per mutate request. Split the file into smaller batches."
+        )
 
     val_body = {
         "mutateOperations": mutate_operations,
@@ -521,6 +603,21 @@ def atomic_mutate(
 # ---------------------------------------------------------------- Keyword Planner
 
 
+def _keyword_planner_call(cfg: dict[str, str], version: str, path: str, body: dict[str, Any]) -> Any:
+    """Call a Keyword Planner endpoint; on a permission error say which access level is needed."""
+    try:
+        return api_call(cfg, version, path, body, bucket="keyword_planner")
+    except ApiError as exc:
+        if is_permission_error(exc) and KEYWORD_PLANNER_ACCESS_NOTE not in exc.message:
+            raise ApiError(
+                exc.status,
+                f"{exc.message}\n{KEYWORD_PLANNER_ACCESS_NOTE}",
+                retryable=False,
+                retry_after=exc.retry_after,
+            ) from None
+        raise
+
+
 def keyword_planner_metrics(
     cfg: dict[str, str],
     version: str,
@@ -529,7 +626,7 @@ def keyword_planner_metrics(
     geo_ids: list[str],
     language_id: str = "1000",
 ) -> list[dict[str, Any]]:
-    """Fetch historical search volume, seasonality, competition, and top-of-page CPC bounds."""
+    """Fetch historical search volume, competition and top-of-page CPC bounds (needs Basic or Standard access)."""
     cid = digits(customer_id)
     body: dict[str, Any] = {
         "keywords": keywords,
@@ -539,13 +636,7 @@ def keyword_planner_metrics(
     if geo_ids:
         body["geoTargetConstants"] = [f"geoTargetConstants/{digits(g)}" for g in geo_ids if digits(g)]
 
-    res = api_call(
-        cfg,
-        version,
-        f"customers/{cid}:generateKeywordHistoricalMetrics",
-        body,
-        bucket="keyword_planner",
-    )
+    res = _keyword_planner_call(cfg, version, f"customers/{cid}:generateKeywordHistoricalMetrics", body)
     out: list[dict[str, Any]] = []
     for item in res.get("results", []):
         m = item.get("keywordMetrics", {})
@@ -595,13 +686,7 @@ def keyword_planner_ideas(
     else:
         raise ConfigError("Provide --keywords and/or --url for Keyword Planner idea generation.")
 
-    res = api_call(
-        cfg,
-        version,
-        f"customers/{cid}:generateKeywordIdeas",
-        body,
-        bucket="keyword_planner",
-    )
+    res = _keyword_planner_call(cfg, version, f"customers/{cid}:generateKeywordIdeas", body)
     ideas: list[dict[str, Any]] = []
     for item in res.get("results", []):
         m = item.get("keywordIdeaMetrics", {})
@@ -621,11 +706,11 @@ def keyword_planner_ideas(
     return ideas[:limit]
 
 
-# ---------------------------------------------------------------- 10-point Account Diagnostic Audit
+# ---------------------------------------------------------------- Account audit
 
 
 def run_deep_audit(cfg: dict[str, str], version: str, customer_id: str, days: int = 30) -> dict[str, Any]:
-    """Execute a comprehensive 10-point structural & conversion hygiene audit in 6 streaming queries."""
+    """Run the structural and conversion hygiene audit in six streaming queries."""
     cid = digits(customer_id)
     findings: list[dict[str, str]] = []
 
@@ -655,7 +740,10 @@ def run_deep_audit(cfg: dict[str, str], version: str, customer_id: str, days: in
                     "severity": "HIGH",
                     "check": "geo_presence_or_interest_leak",
                     "campaign": c["name"],
-                    "detail": "Positive geo target is PRESENCE_OR_INTEREST — out-of-market searchers can click your ads. Switch to PRESENCE.",
+                    "detail": (
+                        "Positive geo target is PRESENCE_OR_INTEREST — out-of-market searchers can click your ads. "
+                        "Switch to PRESENCE."
+                    ),
                 }
             )
         cap_micros = int(c.get("targetSpend", {}).get("cpcBidCeilingMicros", 0) or 0)
@@ -665,7 +753,9 @@ def run_deep_audit(cfg: dict[str, str], version: str, customer_id: str, days: in
                     "severity": "MEDIUM",
                     "check": "uncapped_maximize_clicks",
                     "campaign": c["name"],
-                    "detail": "TARGET_SPEND (Maximize Clicks) has no CPC ceiling set; a single outlier auction can spike CPC.",
+                    "detail": (
+                        "TARGET_SPEND (Maximize Clicks) has no CPC ceiling set; a single outlier auction can spike CPC."
+                    ),
                 }
             )
 
@@ -687,14 +777,19 @@ def run_deep_audit(cfg: dict[str, str], version: str, customer_id: str, days: in
         ca = r["conversionAction"]
         if ca.get("primaryForGoal") and (
             ca.get("category") in soft_categories
-            or re.search(r"\b(scroll|report_gate|email_gate|free_tool|page_view|time_on_site)\b", ca.get("name", ""), re.I)
+            or re.search(
+                r"\b(scroll|report_gate|email_gate|free_tool|page_view|time_on_site)\b", ca.get("name", ""), re.I
+            )
         ):
             findings.append(
                 {
                     "severity": "CRITICAL",
                     "check": "soft_primary_conversion_pollution",
                     "campaign": "ACCOUNT_LEVEL",
-                    "detail": f"Conversion '{ca.get('name')}' ({ca.get('id')}) is PRIMARY — soft events train bidding to chase non-buyers. Set primaryForGoal=false.",
+                    "detail": (
+                        f"Conversion '{ca.get('name')}' ({ca.get('id')}) is PRIMARY — soft events train bidding to "
+                        f"chase non-buyers. Set primaryForGoal=false."
+                    ),
                 }
             )
 
@@ -736,7 +831,10 @@ def run_deep_audit(cfg: dict[str, str], version: str, customer_id: str, days: in
                     "severity": "CRITICAL",
                     "check": "overlapping_standard_and_custom_goals",
                     "campaign": cname,
-                    "detail": f"Campaign uses Custom Goal '{custom_res}' BUT still has {std_by_camp[cid_k]} biddable standard campaign_conversion_goal rows contaminating bidding!",
+                    "detail": (
+                        f"Campaign uses Custom Goal '{custom_res}' BUT still has {std_by_camp[cid_k]} biddable "
+                        f"standard campaign_conversion_goal rows contaminating bidding!"
+                    ),
                 }
             )
 
@@ -784,7 +882,10 @@ def run_deep_audit(cfg: dict[str, str], version: str, customer_id: str, days: in
                     "severity": "HIGH",
                     "check": "broad_match_leak_risk",
                     "campaign": cname,
-                    "detail": f"{cnt['BROAD']} BROAD match keyword(s) active — dangerous without high-volume offline value bidding (50+ closed conversions/mo).",
+                    "detail": (
+                        f"{cnt['BROAD']} BROAD match keyword(s) active — dangerous without high-volume offline value "
+                        f"bidding (50+ closed conversions/mo)."
+                    ),
                 }
             )
         if starved_by_camp[cname] > 0:
@@ -793,7 +894,10 @@ def run_deep_audit(cfg: dict[str, str], version: str, customer_id: str, days: in
                     "severity": "CRITICAL",
                     "check": "cpc_cap_starvation",
                     "campaign": cname,
-                    "detail": f"{starved_by_camp[cname]} active keyword(s) have top-of-page CPC estimates HIGHER than the campaign's Max CPC cap — forcing Maximize Clicks into cheap junk auctions.",
+                    "detail": (
+                        f"{starved_by_camp[cname]} active keyword(s) have top-of-page CPC estimates HIGHER than the "
+                        f"campaign's Max CPC cap — forcing Maximize Clicks into cheap junk auctions."
+                    ),
                 }
             )
 
@@ -820,7 +924,10 @@ def run_deep_audit(cfg: dict[str, str], version: str, customer_id: str, days: in
                     "severity": "MEDIUM",
                     "check": "full_device_exclusion",
                     "campaign": cname,
-                    "detail": f"Device '{dtype}' has a -100% bid modifier (bidModifier=0.0). Prefer -15% to -30% unless intentional.",
+                    "detail": (
+                        f"Device '{dtype}' has a -100% bid modifier (bidModifier=0.0). Prefer -15% to -30% unless "
+                        f"intentional."
+                    ),
                 }
             )
         if cc.get("negative") and cc.get("type") == "KEYWORD":
@@ -831,7 +938,9 @@ def run_deep_audit(cfg: dict[str, str], version: str, customer_id: str, days: in
                         "severity": "CRITICAL",
                         "check": "negative_blocks_active_keyword",
                         "campaign": cname,
-                        "detail": f"Negative keyword '{neg_text}' directly blocks an active positive keyword in '{cname}'.",
+                        "detail": (
+                            f"Negative keyword '{neg_text}' directly blocks an active positive keyword in '{cname}'."
+                        ),
                     }
                 )
 
@@ -869,7 +978,10 @@ def run_deep_audit(cfg: dict[str, str], version: str, customer_id: str, days: in
                     "severity": "MEDIUM",
                     "check": "poor_rsa_ad_strength",
                     "campaign": r["campaign"]["name"],
-                    "detail": f"RSA {ad_id} in '{r['adGroup']['name']}' has POOR Ad Strength (often caused by single-headline pinning or <10 headlines).",
+                    "detail": (
+                        f"RSA {ad_id} in '{r['adGroup']['name']}' has POOR Ad Strength (often caused by "
+                        f"single-headline pinning or <10 headlines)."
+                    ),
                 }
             )
 
@@ -884,7 +996,7 @@ def run_deep_audit(cfg: dict[str, str], version: str, customer_id: str, days: in
     }
 
 
-# ---------------------------------------------------------------- Offline Conversions (Enhanced Conversions for Leads)
+# ---------------------------------------------------------------- Offline conversions (Enhanced Conversions for Leads)
 
 
 def sha256_norm(val: str) -> str:
@@ -921,7 +1033,13 @@ def upload_offline_conversions(
     *,
     apply: bool = False,
 ) -> dict[str, Any]:
-    """Upload GCLID/GBRAID/WBRAID + hashed Enhanced Conversion leads with orderId dedup."""
+    """Upload GCLID/GBRAID/WBRAID + hashed Enhanced Conversion leads with orderId dedup.
+
+    Since 2026-06-15 UploadClickConversions fails with
+    NotAllowlistedError.CUSTOMER_NOT_ALLOWLISTED_FOR_THIS_FEATURE for Cloud projects
+    (or legacy tokens) with no offline click upload activity between 2025-12-17 and
+    2026-06-15. Google directs new integrations to the Data Manager API.
+    """
     cid = digits(customer_id)
     conversions: list[dict[str, Any]] = []
 
@@ -967,62 +1085,207 @@ def upload_offline_conversions(
 # ---------------------------------------------------------------- Onboarding Guide
 
 
-ONBOARDING_GUIDE = """
+ONBOARDING_GUIDE = f"""
 ================================================================================
-AD EX MACHINA — GOOGLE ADS API ACCESS & CREDENTIAL ONBOARDING CHECKLIST
+GOOGLE ADS API ACCESS SETUP
 ================================================================================
 
-1. CREATE OR IDENTIFY YOUR GOOGLE ADS MANAGER ACCOUNT (MCC)
-   - Sign in at https://ads.google.com/home/tools/manager-accounts/
-   - Developer tokens live ONLY on Manager (MCC) accounts, never standalone ad accounts.
-   - Navigate to: Tools -> API Center (left rail -> Admin / Tools -> API Center).
+Access belongs to the Google Cloud project that owns your OAuth client. Developer
+tokens were retired on 2026-09-09: nothing to request, nothing to store. A manager
+account is not required either.
 
-2. APPLY FOR YOUR DEVELOPER TOKEN (ACCESS LEVELS & DOCUMENTS REQUIRED)
-   - Explorer / Test Access (Immediate):
-     * Issued automatically on completing the API Center form.
-     * Explorer tier allows 2,880 operations/day against production accounts (enough for
-       `searchStream` reads and batched mutates via `gads.py`!).
-   - Basic Access (15,000 operations/day — Recommended for Single Businesses & Boutiques):
-     * Submit the Basic Access Application form at https://services.google.com/fb/forms/newtoken/
-     * Documents & artifacts required by Google API Compliance:
-       1. Valid Business Website URL matching your MCC corporate email domain (`you@yourdomain.com`,
-          NOT a consumer `@gmail.com` address).
-       2. Architecture & Tool Use-Case Brief (1 page PDF or form response stating whether the
-          tool is Internal-Only — used solely by your company/agency staff — or External/Client-facing).
-          TIP: "Internal-Only" tools used strictly by your employees/agents are EXEMPT from
-          Required Minimum Functionality (RMF) UI audits!
-       3. Design/Data Flow Diagram showing: Google Ads REST API -> Internal CLI/Server -> Local DB/Reporting,
-          explicitly stating token storage (`0600` host secrets, TLS in transit, zero public sharing).
-       4. Advertiser Business Verification completed inside Google Ads (DUNS / EIN / Articles of
-          Incorporation / W-9 + Government ID of authorized representative).
-   - Standard Access (Unlimited operations/day — High-scale Multi-Client Platforms):
-     * Requires demonstrating sustained quota usage near 15,000 ops/day plus full compliance review.
+1. CREATE A GOOGLE CLOUD PROJECT
+   https://console.cloud.google.com/ -> new project (or pick an existing one).
 
-3. ENABLE GOOGLE APIS & CREATE DESKTOP OAUTH CREDENTIALS IN GOOGLE CLOUD
-   - Open https://console.cloud.google.com/ and select/create an internal GCP project.
-   - Enable these 4 APIs in "APIs & Services -> Library":
-       a) Google Ads API (`googleads.googleapis.com`)
-       b) Google Search Console API (`searchconsole.googleapis.com`)
-       c) Google Analytics Admin API (`analyticsadmin.googleapis.com`)
-       d) Google Analytics Data API (`analyticsdata.googleapis.com`)
-   - Configure OAuth Consent Screen -> User Type: "Internal" (Workspace) or "External" (add your
-     MCC admin email under Test Users; set Publishing Status to Production once verified so refresh
-     tokens do not expire every 7 days!).
-   - Create Credentials -> OAuth Client ID -> Application Type: "Desktop app".
+2. ENABLE THE GOOGLE ADS API
+   APIs & Services -> Library -> "Google Ads API" -> Enable.
+   Optional, for gsuite_telemetry.py: Search Console API, Google Analytics Admin
+   API, Google Analytics Data API.
+   Enabling the API gives Test access, which only works on test accounts.
 
-4. STORE CREDENTIALS OUTSIDE ALL REPOSITORIES (`~/.google-ads.yaml`, chmod 600)
-   Copy `templates/google-ads.yaml.example` to `~/.google-ads.yaml`, fill your values, and lock permissions:
-     cp templates/google-ads.yaml.example ~/.google-ads.yaml
-     chmod 600 ~/.google-ads.yaml
+3. SET THE OAUTH CONSENT SCREEN TO "IN PRODUCTION"
+   APIs & Services -> OAuth consent screen -> Publishing status -> "In production".
+   Refresh tokens issued while the app is in "Testing" expire after 7 days.
 
-   Quickest OAuth bootstrap (uses gcloud ADC alongside `~/.google-ads.yaml`):
-     gcloud auth application-default login \\
-       --scopes=https://www.googleapis.com/auth/adwords,https://www.googleapis.com/auth/webmasters.readonly,https://www.googleapis.com/auth/analytics.readonly,https://www.googleapis.com/auth/cloud-platform
+4. CREATE A DESKTOP OAUTH CLIENT
+   APIs & Services -> Credentials -> Create credentials -> OAuth client ID ->
+   Application type "Desktop app". Download the client_secret JSON.
 
-5. VERIFY YOUR CONNECTION
-     python3 scripts/gads.py doctor
+5. AUTHORIZE
+     python3 gads.py auth --client-secret-file ~/Downloads/client_secret_XXX.json
+   Opens a browser, receives the code on 127.0.0.1, and writes refresh_token into
+   ~/.google-ads.yaml (mode 0600; created if missing; refused inside a Git repo).
+   One token also covers Search Console and GA4 reads unless you pass --ads-only.
+
+6. APPLY FOR BASIC ACCESS (needed for real accounts)
+   Open the Google Ads API Overview page in Cloud Console:
+     {OVERVIEW_URL}
+   Levels:
+     Test      test accounts only (what you get when you enable the API)
+     Explorer  2,880 operations/day on production accounts. Blocks Keyword Planner
+               (KeywordPlanService, KeywordPlanIdeaService and the other KeywordPlan*
+               services), AudienceInsightsService, ReachPlanService, account creation
+               and linking, user management and billing.
+     Basic     15,000 operations/day. Automated review within minutes after brand
+               verification of the Cloud project.
+     Standard  Unlimited operations. Manual audit, about 10 business days.
+   Tools used only by your own team are exempt from Required Minimum Functionality
+   (RMF); RMF applies to tools offered to third-party advertisers.
+
+7. VERIFY
+     python3 gads.py doctor
+
+Notes
+   - `login_customer_id` is only needed when you reach accounts through a manager
+     account; the header is sent only when it is set.
+   - Keep the config outside every repository:
+       cp assets/google-ads.yaml.example ~/.google-ads.yaml && chmod 600 ~/.google-ads.yaml
+     Environment variables also work: GOOGLE_ADS_CLIENT_ID, GOOGLE_ADS_CLIENT_SECRET,
+     GOOGLE_ADS_REFRESH_TOKEN, GOOGLE_ADS_LOGIN_CUSTOMER_ID,
+     GOOGLE_ADS_CONFIGURATION_FILE_PATH.
+   - Keyword Planner calls are throttled by this tool to about 1 request/second.
 ================================================================================
 """.strip()
+
+
+# ---------------------------------------------------------------- OAuth (installed app, loopback + PKCE)
+
+
+def pkce_pair() -> tuple[str, str]:
+    """Return (code_verifier, S256 code_challenge)."""
+    verifier = base64.urlsafe_b64encode(secrets.token_bytes(64)).decode("ascii").rstrip("=")
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
+    return verifier, challenge
+
+
+def build_auth_url(client_id: str, redirect_uri: str, scopes: list[str], state: str, code_challenge: str) -> str:
+    return (
+        AUTH_URI
+        + "?"
+        + urllib.parse.urlencode(
+            {
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "response_type": "code",
+                "scope": " ".join(scopes),
+                "access_type": "offline",
+                "prompt": "consent",
+                "state": state,
+                "code_challenge": code_challenge,
+                "code_challenge_method": "S256",
+            }
+        )
+    )
+
+
+def auth_scopes(ads_only: bool = False) -> list[str]:
+    return [ADWORDS_SCOPE] if ads_only else [ADWORDS_SCOPE, GSC_SCOPE, GA4_SCOPE]
+
+
+def load_client_secret_file(path: str | Path) -> tuple[str, str]:
+    blob = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+    node = blob.get("installed") or blob.get("web")
+    if not node or not node.get("client_id") or not node.get("client_secret"):
+        raise ConfigError(
+            "That JSON has no 'installed' or 'web' client block. Download a Desktop app OAuth client file."
+        )
+    return str(node["client_id"]), str(node["client_secret"])
+
+
+def write_config_values(config_path: Path, values: dict[str, str]) -> None:
+    """Set key: value lines in the config, creating it from the example (mode 0600) when absent.
+
+    Refuses to write inside a Git work tree. Never prints values.
+    """
+    ok, msg = secret_guard.ensure_outside_git(config_path)
+    if not ok and msg.startswith("SECURITY BLOCK"):
+        raise ConfigError(msg)
+
+    if config_path.exists():
+        body = config_path.read_text(encoding="utf-8")
+    elif EXAMPLE_CONFIG.exists():
+        body = EXAMPLE_CONFIG.read_text(encoding="utf-8")
+    else:
+        body = ""
+
+    for key, value in values.items():
+        pattern = re.compile(rf"^{re.escape(key)}:.*$", re.MULTILINE)
+        if pattern.search(body):
+            body = pattern.sub(lambda _m, k=key, v=value: f"{k}: {v}", body)
+        else:
+            body = body.rstrip("\n") + f"\n{key}: {value}\n"
+
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = config_path.with_name(f"{config_path.name}.tmp.{os.getpid()}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(body)
+    if os.name != "nt":
+        os.chmod(tmp, 0o600)
+    tmp.replace(config_path)
+
+
+def write_refresh_token(
+    config_path: Path, refresh_token: str, client_id: str | None = None, client_secret: str | None = None
+) -> None:
+    values = {"refresh_token": refresh_token}
+    if client_id:
+        values["client_id"] = client_id
+    if client_secret:
+        values["client_secret"] = client_secret
+    write_config_values(config_path, values)
+
+
+_DONE_PAGE = (
+    b"<!doctype html><meta charset=utf-8><title>Authorized</title>"
+    b"<p style='font:16px system-ui;margin:3em auto;max-width:28em'>Authorization received. "
+    b"You can close this tab and return to the terminal.</p>"
+)
+
+
+class _CodeCatcher(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802 (http.server API)
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        if "code" in query or "error" in query:
+            self.server.oauth_result = {k: v[0] for k, v in query.items()}  # type: ignore[attr-defined]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(_DONE_PAGE)
+
+    def log_message(self, *_args: Any) -> None:
+        pass
+
+
+def _wait_for_code(server: http.server.HTTPServer, timeout: float) -> dict[str, str]:
+    server.oauth_result = {}  # type: ignore[attr-defined]
+    deadline = time.time() + timeout
+    server.timeout = 1.0
+    while not server.oauth_result and time.time() < deadline:  # type: ignore[attr-defined]
+        server.handle_request()
+    return dict(server.oauth_result)  # type: ignore[attr-defined]
+
+
+def exchange_code(client_id: str, client_secret: str, code: str, verifier: str, redirect_uri: str) -> dict[str, Any]:
+    payload = urllib.parse.urlencode(
+        {
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "code": code,
+            "code_verifier": verifier,
+            "grant_type": "authorization_code",
+            "redirect_uri": redirect_uri,
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        TOKEN_URI, data=payload, headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST"
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        raise ConfigError(f"Token exchange failed (HTTP {exc.code}): {body[:300]}") from None
 
 
 # ---------------------------------------------------------------- CLI
@@ -1034,16 +1297,89 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     _, auth_source = oauth_credentials(cfg)
     ver = detect_version(cfg, force=args.refresh_version)
     accessible = api_call(cfg, ver, "customers:listAccessibleCustomers", None, method="GET", login_customer_id="")
-    report = {
+    report: dict[str, Any] = {
         "status": "HEALTHY" if ok else "PERMISSION_WARNING",
         "credential_isolation": perm_msg,
         "oauth_source": auth_source,
         "api_version": ver,
-        "login_customer_id": pretty_cid(cfg.get("login_customer_id", "")),
+        "login_customer_id": pretty_cid(cfg.get("login_customer_id", ""))
+        or "not set (only needed through a manager account)",
         "accessible_customers_count": len(accessible.get("resourceNames", [])),
         "accessible_customers": accessible.get("resourceNames", []),
     }
+    if "developer_token" in cfg:
+        report["notes"] = [
+            "`developer_token` in your config is ignored (developer tokens were retired on 2026-09-09). You can "
+            "delete it."
+        ]
     print(json.dumps(report, indent=2))
+    return 0
+
+
+def cmd_auth(args: argparse.Namespace) -> int:
+    config_path = Path(args.config).expanduser()
+    ok, msg = secret_guard.ensure_outside_git(config_path)
+    if not ok and msg.startswith("SECURITY BLOCK"):
+        raise ConfigError(msg)
+
+    cfg: dict[str, str] = {}
+    if config_path.exists():
+        cfg = parse_simple_yaml(config_path.read_text(encoding="utf-8"))
+    from_flags = False
+    if args.client_secret_file:
+        client_id, client_secret = load_client_secret_file(args.client_secret_file)
+        from_flags = True
+    elif args.client_id and args.client_secret:
+        client_id, client_secret = args.client_id, args.client_secret
+        from_flags = True
+    else:
+        client_id, client_secret = cfg.get("client_id", ""), cfg.get("client_secret", "")
+    if not client_id or not client_secret or "YOUR_" in client_id.upper():
+        raise ConfigError(
+            "No OAuth client found. Pass --client-secret-file <downloaded JSON> or --client-id with --client-secret, "
+            "or put client_id and client_secret in the config. See `gads.py onboarding`."
+        )
+
+    verifier, challenge = pkce_pair()
+    state = secrets.token_urlsafe(24)
+    server = http.server.HTTPServer(("127.0.0.1", 0), _CodeCatcher)  # port 0: the OS picks a free port
+    port = server.server_address[1]
+    redirect_uri = f"http://127.0.0.1:{port}/"
+    url = build_auth_url(client_id, redirect_uri, auth_scopes(args.ads_only), state, challenge)
+
+    print("Authorize in your browser. If it does not open, paste this URL into one:\n", flush=True)
+    print(f"  {url}\n", flush=True)
+    print("If the app is unverified: Advanced -> Go to the app (unsafe).", flush=True)
+    try:
+        webbrowser.open(url)
+    except webbrowser.Error:
+        pass
+
+    try:
+        result = _wait_for_code(server, args.timeout)
+    finally:
+        server.server_close()
+    if result.get("error"):
+        raise ConfigError(f"Authorization was not granted: {result['error']}")
+    if not result:
+        raise ConfigError(f"No authorization received within {args.timeout:.0f} seconds.")
+    if result.get("state") != state:
+        raise ConfigError("State mismatch; aborting.")
+
+    tokens = exchange_code(client_id, client_secret, result["code"], verifier, redirect_uri)
+    refresh = tokens.get("refresh_token")
+    if not refresh:
+        raise ConfigError("Google returned no refresh_token. Run auth again and grant consent when asked.")
+
+    if from_flags:
+        write_refresh_token(config_path, str(refresh), client_id, client_secret)
+    else:
+        write_refresh_token(config_path, str(refresh))
+    TOKEN_CACHE.unlink(missing_ok=True)
+
+    print(f"Refresh token saved to {config_path} (mode 0600).")
+    print(f"Granted scopes: {tokens.get('scope', 'unknown')}")
+    print("Next: apply for Basic access if you have not (python3 gads.py onboarding), then python3 gads.py doctor")
     return 0
 
 
@@ -1052,7 +1388,9 @@ def cmd_accounts(args: argparse.Namespace) -> int:
     ver = detect_version(cfg)
     mcc = digits(args.mcc or cfg.get("login_customer_id", ""))
     if not mcc:
-        raise ConfigError("Provide --mcc or set `login_customer_id` in ~/.google-ads.yaml.")
+        raise ConfigError(
+            "Provide --mcc or set `login_customer_id` in ~/.google-ads.yaml (only needed through a manager account)."
+        )
     rows = search_stream(
         cfg,
         ver,
@@ -1153,7 +1491,7 @@ def cmd_mutate(args: argparse.Namespace) -> int:
     raw = Path(args.ops_file).read_text(encoding="utf-8") if args.ops_file != "-" else sys.stdin.read()
     ops = json.loads(raw)
     if not isinstance(ops, list):
-        raise ConfigError("Operations payload must be a JSON array of GoogleAds MutateOperation objects.")
+        raise ConfigError("Operations payload must be a JSON array of MutateOperation objects.")
     res = atomic_mutate(cfg, ver, args.customer_id, ops, apply=args.apply, partial_failure=args.partial_failure)
     print(json.dumps(res, indent=2))
     return 0
@@ -1169,40 +1507,70 @@ def cmd_offline_upload(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Ad Ex Machina — Rate-shielded Google Ads & Keyword Planner CLI.")
-    p.add_argument("--config", default=str(DEFAULT_CONFIG_PATH), help="Path to external google-ads.yaml (default: ~/.google-ads.yaml)")
+    p = argparse.ArgumentParser(
+        description="google-ads-skill: Google Ads and Keyword Planner CLI with rate-limit handling."
+    )
+    p.add_argument(
+        "--config",
+        default=str(DEFAULT_CONFIG_PATH),
+        help="Path to the credential file (default: $GOOGLE_ADS_CONFIGURATION_FILE_PATH or ~/.google-ads.yaml)",
+    )
     sub = p.add_subparsers(dest="command", required=True)
 
-    sp_onb = sub.add_parser("onboarding", help="Print complete Google Ads API access, RMF & OAuth setup guide")
+    sp_onb = sub.add_parser("onboarding", help="Print the Google Ads API access and OAuth setup steps")
     sp_onb.set_defaults(func=lambda _a: (print(ONBOARDING_GUIDE), 0)[1])
 
-    sp_doc = sub.add_parser("doctor", help="Check OAuth scopes, file permissions, git isolation & API version")
+    sp_auth = sub.add_parser(
+        "auth",
+        help="Authorize in a browser and save the refresh token (loopback redirect + PKCE)",
+        description=(
+            "Installed-app OAuth on 127.0.0.1 with PKCE. Requests the adwords scope plus Search Console and GA4 read "
+            "scopes unless --ads-only. Writes refresh_token to the config file (mode 0600), never prints it, and "
+            "refuses "
+            "a config path inside a Git work tree."
+        ),
+    )
+    sp_auth.add_argument("--client-id")
+    sp_auth.add_argument("--client-secret")
+    sp_auth.add_argument("--client-secret-file", help="Downloaded OAuth client JSON (Desktop app)")
+    sp_auth.add_argument("--ads-only", action="store_true", help="Request the Google Ads scope only")
+    sp_auth.add_argument("--timeout", type=float, default=300.0, help="Seconds to wait for the browser (default: 300)")
+    sp_auth.set_defaults(func=cmd_auth)
+
+    sp_doc = sub.add_parser("doctor", help="Check credentials, file permissions, git isolation and API version")
     sp_doc.add_argument("--refresh-version", action="store_true")
     sp_doc.set_defaults(func=cmd_doctor)
 
-    sp_acc = sub.add_parser("accounts", help="List client accounts under your Manager (MCC) account")
-    sp_acc.add_argument("--mcc", help="10-digit Manager Customer ID (defaults to login_customer_id)")
+    sp_acc = sub.add_parser("accounts", help="List client accounts under a manager account (needs a manager account)")
+    sp_acc.add_argument("--mcc", help="10-digit manager customer ID (defaults to login_customer_id)")
     sp_acc.set_defaults(func=cmd_accounts)
 
-    sp_q = sub.add_parser("query", help="Execute a streaming GAQL query (1 API operation via searchStream)")
+    sp_q = sub.add_parser("query", help="Run a GAQL query with searchStream (one request, one operation)")
     sp_q.add_argument("customer_id", help="10-digit Google Ads Customer ID")
     sp_q.add_argument("gaql", help="GAQL SELECT statement")
-    sp_q.add_argument("--login-customer", default=None, help="Override login-customer-id header")
+    sp_q.add_argument(
+        "--login-customer",
+        default=None,
+        help="Send this login-customer-id header (only for access through a manager account)",
+    )
     sp_q.add_argument("--cache-ttl", type=int, default=0, help="Cache response on disk for N seconds (default: 0)")
     sp_q.set_defaults(func=cmd_query)
 
-    sp_st = sub.add_parser("search-terms", help="Pull search terms with automated DIY/student/free-seeker waste flags")
+    sp_st = sub.add_parser("search-terms", help="Pull search terms with DIY, student and free-seeker waste flags")
     sp_st.add_argument("customer_id")
     sp_st.add_argument("--days", type=int, default=30)
     sp_st.add_argument("--limit", type=int, default=200)
     sp_st.set_defaults(func=cmd_search_terms)
 
-    sp_aud = sub.add_parser("audit", help="Run 10-point conversion hygiene, CPC starvation & match-type audit")
+    sp_aud = sub.add_parser("audit", help="Run the conversion hygiene, CPC cap and match-type audit")
     sp_aud.add_argument("customer_id")
     sp_aud.add_argument("--days", type=int, default=30)
     sp_aud.set_defaults(func=cmd_audit)
 
-    sp_kp = sub.add_parser("keyword-planner", help="Query Keyword Planner ideas or historical volume & CPC bounds")
+    sp_kp = sub.add_parser(
+        "keyword-planner",
+        help="Keyword Planner ideas or historical volume and CPC bounds (needs Basic or Standard access)",
+    )
     sp_kp.add_argument("customer_id")
     sp_kp.add_argument("--mode", choices=["ideas", "metrics"], default="metrics")
     sp_kp.add_argument("--keywords", help="Comma-separated seed or target keywords")
@@ -1212,14 +1580,34 @@ def build_parser() -> argparse.ArgumentParser:
     sp_kp.add_argument("--limit", type=int, default=50)
     sp_kp.set_defaults(func=cmd_keyword_planner)
 
-    sp_mut = sub.add_parser("mutate", help="Validate (dry-run) or apply atomic GoogleAds MutateOperations")
+    sp_mut = sub.add_parser(
+        "mutate",
+        help="Validate (dry run) or apply atomic MutateOperations",
+        description=(
+            f"Always runs validateOnly first. This tool splits at {MAX_MUTATE_OPERATIONS:,} operations per request; "
+            f"Google allows 10,000."
+        ),
+    )
     sp_mut.add_argument("customer_id")
-    sp_mut.add_argument("--ops-file", required=True, help="Path to JSON array of MutateOperation objects (or '-' for stdin)")
+    sp_mut.add_argument(
+        "--ops-file", required=True, help="Path to JSON array of MutateOperation objects (or '-' for stdin)"
+    )
     sp_mut.add_argument("--apply", action="store_true", help="Commit live after validateOnly succeeds")
     sp_mut.add_argument("--partial-failure", action="store_true")
     sp_mut.set_defaults(func=cmd_mutate)
 
-    sp_off = sub.add_parser("offline-upload", help="Upload GCLID + Enhanced Conversion offline leads/deals")
+    sp_off = sub.add_parser(
+        "offline-upload",
+        help="Upload GCLID and Enhanced Conversion offline leads (allowlisted projects only)",
+        description=(
+            "Since 2026-06-15, UploadClickConversions fails with "
+            "NotAllowlistedError.CUSTOMER_NOT_ALLOWLISTED_FOR_THIS_FEATURE "
+            "for Cloud projects (or legacy tokens) with no offline click upload activity between 2025-12-17 and "
+            "2026-06-15. "
+            "Google directs new integrations to the Data Manager API. This command still works for allowlisted "
+            "projects."
+        ),
+    )
     sp_off.add_argument("customer_id")
     sp_off.add_argument("--leads-file", required=True, help="JSON array of offline conversion records")
     sp_off.add_argument("--apply", action="store_true", help="Upload live (default is validateOnly dry-run)")

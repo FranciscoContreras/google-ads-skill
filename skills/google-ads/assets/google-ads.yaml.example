@@ -1,0 +1,23 @@
+# Keep the real file OUTSIDE all Git repositories. `gads.py auth` creates it for you
+# at ~/.google-ads.yaml (mode 0600) from this template, or copy it by hand:
+#   cp google-ads.yaml.example ~/.google-ads.yaml
+#   chmod 600 ~/.google-ads.yaml
+#
+# NEVER store real credentials inside any project directory.
+
+# Desktop OAuth client from your Google Cloud project (APIs & Services -> Credentials).
+# client_id: YOUR_OAUTH_CLIENT_ID_HERE
+# client_secret: YOUR_OAUTH_CLIENT_SECRET_HERE
+# refresh_token: written by `gads.py auth`
+
+# Only when you reach accounts through a manager account (10 digits, no dashes):
+# login_customer_id: 0000000000
+
+# Optional: pin the API version instead of auto-detecting it.
+# api_version: v26
+
+# Optional: Cloud project ID for Search Console / GA4 quota attribution.
+# quota_project_id: your-gcp-project-example
+
+# Developer tokens were retired on 2026-09-09. A `developer_token` key left in an
+# older file is ignored and can be deleted.

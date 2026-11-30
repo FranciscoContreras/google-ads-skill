@@ -19,10 +19,11 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
-.ruff_cache/
 runs/
+.venv/
+dist/
+.ruff_cache/
 workspaces/
-memory/lessons.local.jsonl
 *.log
 
 # OS & editor files

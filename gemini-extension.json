@@ -1,0 +1,5 @@
+{
+  "name": "google-ads-skill",
+  "version": "1.0.0",
+  "description": "Run Google Ads from your coding agent: account audits, search-term cleanup, Keyword Planner research, ad copy checks and dry-run-first changes, with Search Console and GA4 checks."
+}

@@ -1,0 +1,91 @@
+# Google Ads API Access and Rate Limits
+
+Two topics: how to get access to the Google Ads API (and Search Console and GA4 with the same login), and how this skill stays inside Google's limits.
+
+## Part 1: Getting access
+
+Access belongs to the **Google Cloud project that owns your OAuth client**. Developer tokens were sunset on 2026-09-09: sending one is optional and ignored, and Google will reject them in a future major version. This tool does not require or send one. A manager (MCC) account is no longer required either; `login_customer_id` is only needed when you reach accounts through a manager account, and the header is sent only when it is set.
+
+1. **Create a Google Cloud project** at https://console.cloud.google.com/.
+2. **Enable the Google Ads API** (APIs & Services, Library). This gives Test access, which works on test accounts only. For `gsuite_telemetry.py` also enable the Search Console API, Google Analytics Admin API and Google Analytics Data API:
+   ```bash
+   gcloud services enable \
+     googleads.googleapis.com \
+     searchconsole.googleapis.com \
+     analyticsadmin.googleapis.com \
+     analyticsdata.googleapis.com
+   ```
+3. **Set the OAuth consent screen to "In production"** (APIs & Services, OAuth consent screen). Refresh tokens issued while the app is in Testing status expire after 7 days.
+4. **Create a Desktop OAuth client** (Credentials, Create credentials, OAuth client ID, Desktop app) and download the JSON.
+5. **Authorize:**
+   ```bash
+   python3 scripts/gads.py auth --client-secret-file ~/Downloads/client_secret_XXX.json
+   ```
+   This opens a browser, receives the code on a loopback address (`127.0.0.1`, random port, PKCE), and writes `refresh_token` to `~/.google-ads.yaml` with mode 0600. It refuses a config path inside a Git work tree and never prints the token. By default it also requests the Search Console and GA4 read scopes so one token serves both scripts; pass `--ads-only` to request Google Ads alone.
+6. **Apply for Basic access** on the Google Ads API Overview page in Cloud Console: https://console.cloud.google.com/google/ads-apis/overview
+7. **Verify:** `python3 scripts/gads.py doctor`.
+8. Grant the same Google user access in Google Ads, in Search Console (Settings, Users and permissions) and in GA4 (Admin, Property access management, Viewer is enough).
+
+### Access levels
+
+| Level | Operations per day | How you get it |
+| :--- | :--- | :--- |
+| Test | Test accounts only | Enable the API |
+| Explorer | 2,880 on production accounts | Lowest production level |
+| Basic | 15,000 | Automated review within minutes, after brand verification of the Cloud project |
+| Standard | Unlimited | Manual audit, about 10 business days |
+
+Explorer blocks `KeywordPlanService`, `KeywordPlanIdeaService` and the other `KeywordPlan*` services, `AudienceInsightsService`, `ReachPlanService`, plus account creation and linking, user management and billing. **Keyword Planner needs Basic or Standard access; Explorer cannot use it.** When `gads.py keyword-planner` fails with a permission or authorization error it says so.
+
+### Required Minimum Functionality
+
+Required Minimum Functionality (RMF) applies to tools offered to third-party advertisers. Internal-only tools, used by your own team on your own or your clients' accounts, are exempt.
+
+### Errors you may see
+
+- `CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION` (API v25 and later): the Cloud project has no production access level. Apply for Basic on the Overview page above. Not retried.
+- `CUSTOMER_NOT_ALLOWLISTED_FOR_THIS_FEATURE`: see offline uploads below. Not retried.
+- `DEVELOPER_TOKEN_NOT_APPROVED`, `DEVELOPER_TOKEN_INVALID`: only older API versions return these; treated as non-retryable.
+
+### Offline click uploads
+
+Since 2026-06-15, `UploadClickConversions` fails with `NotAllowlistedError.CUSTOMER_NOT_ALLOWLISTED_FOR_THIS_FEATURE` for Cloud projects (or legacy tokens) that had no offline click upload activity between 2025-12-17 and 2026-06-15. Google directs new integrations to the Data Manager API. `gads.py offline-upload` still works for allowlisted projects; this skill has no Data Manager client.
+
+## Part 2: Staying inside the limits
+
+Google Ads applies several limits at once:
+
+1. **Daily operation quota** by access level (see the table). Each `search` or `searchStream` request counts as one operation; next-page requests that use a valid page token do not count. A mutate request can hold up to 10,000 operations.
+2. **Burst limits** (`RESOURCE_EXHAUSTED`, HTTP 429) per customer and per project.
+3. **Service-specific throttles**, notably `KeywordPlanIdeaService` at roughly 1 request per second.
+
+`scripts/gads.py` applies these patterns in its transport layer.
+
+### Use searchStream
+
+`googleAds:searchStream` returns the whole result set in one request, with no paging round trips. The audit runs in six requests instead of one per campaign or ad group.
+
+### Filter in GAQL
+
+Push status filters into the query instead of fetching every removed row and filtering in Python. Note that fields used in `WHERE` for some views must also appear in `SELECT`:
+```sql
+SELECT campaign.id, campaign.name, ad_group.id, ad_group_criterion.keyword.text
+FROM keyword_view
+WHERE campaign.status = 'ENABLED'
+  AND ad_group.status = 'ENABLED'
+  AND ad_group_criterion.status = 'ENABLED'
+  AND ad_group_criterion.negative = FALSE
+```
+
+### Batch mutations with temporary IDs
+
+Create a budget, campaign, ad group and keywords in one `googleAds:mutate` request using temporary negative resource IDs (`customers/{CID}/campaignBudgets/-1`, `customers/{CID}/campaigns/-2`, `customers/{CID}/adGroups/-3`). The request is atomic: if one operation fails, none are applied. Google allows 10,000 operations per request; **this tool splits at 5,000**, a self-imposed cap. See [`assets/atomic-campaign-build.example.json`](../assets/atomic-campaign-build.example.json).
+
+### Batch Keyword Planner input
+
+Do not call `keyword-planner` in a loop. Pass many keywords in one `generateKeywordHistoricalMetrics` request (`--mode metrics --keywords "kw1,kw2,kw3"`). The tool also keeps a persistent token bucket at about 0.75 requests per second in `$XDG_CACHE_HOME/google-ads-skill/rate_buckets.json` (default `~/.cache/google-ads-skill/`), shared across parallel agent processes.
+
+### Classify errors before retrying
+
+- **Retry with exponential backoff and jitter:** HTTP 429 when `retryDelay` is 120 seconds or less, 500, 502, 503, 504, `INTERNAL_ERROR`, `TRANSIENT_ERROR`.
+- **Fail fast:** `QUERY_ERROR`, `UNRECOGNIZED_FIELD`, `POLICY_FINDING`, `IMMUTABLE_FIELD`, `CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION`, `CUSTOMER_NOT_ALLOWLISTED_FOR_THIS_FEATURE`, the `DEVELOPER_TOKEN_*` codes, and `RESOURCE_EXHAUSTED` with `retryDelay` above 120 seconds (a daily quota ceiling). Retrying a permanent error only burns quota.

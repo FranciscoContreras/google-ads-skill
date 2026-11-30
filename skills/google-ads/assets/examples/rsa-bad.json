@@ -1,0 +1,15 @@
+{
+  "finalUrls": ["http://www.example.com/services"],
+  "path1": "commercial-hvac-repair-services",
+  "headlines": [
+    {"text": "Unlock Seamless HVAC Synergy"},
+    {"text": "We Fix Every Commercial Cooling Problem Fast"},
+    {"text": "Best HVAC Company!"},
+    {"text": "Call Now", "pinnedField": "HEADLINE_1"},
+    {"text": "FREE ESTIMATES TODAY"}
+  ],
+  "descriptions": [
+    {"text": "Our cutting-edge, holistic approach to commercial heating and cooling repair delivers results every single time, guaranteed."},
+    {"text": "Call today."}
+  ]
+}

@@ -1,37 +1,51 @@
 #!/usr/bin/env python3
-"""self_improve.py — Telemetry-Driven Skill Self-Improvement Engine (2026–2027).
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
+"""self_improve.py - record scrubbed lessons from real accounts and map them to code changes.
 
-Implements frontier agent self-improvement best practices across Anthropic,
-OpenAI, and Google DeepMind:
-  - Empirical Eval-First Evolution: Every real-world failure mode (a search-term
-    leak, a negative-keyword self-block, a form_error spike, a losing headline)
-    is recorded as a scrubbed, secret-free structured lesson and converted into
-    deterministic linter/audit assertions — never vague prose bloat in SKILL.md!
-  - Context-Window Hygiene (Progressive Disclosure): Keeps `SKILL.md` lean and
-    pushes domain rules into `scripts/` checks or `references/` tables.
-  - Zero-PII Scrubbing: Passes every recorded lesson through `secret_guard.scrub_text`
-    so client emails, tokens, and live 10-digit Customer IDs never touch disk.
+Workflow:
+  - `record` stores a lesson (a search-term leak, a negative-keyword self-block, a
+    form_error spike, a losing headline) as a structured, secret-free JSON line.
+  - `synthesize` maps recent lessons to the script, asset or test where the fix
+    belongs, so a recurring problem becomes a deterministic check instead of more
+    prose in SKILL.md.
+  - Every lesson passes through `secret_guard.scrub_text` first, so emails, tokens
+    and live 10-digit customer IDs never touch disk.
 
-Zero third-party dependencies (Python 3.10+ stdlib).
+The ledger lives outside the skill folder (and outside any repository):
+  $XDG_STATE_HOME/google-ads-skill/lessons.jsonl
+  (default ~/.local/state/google-ads-skill/lessons.jsonl). Use --ledger to override.
+
+Zero third-party dependencies (Python 3.11+ stdlib).
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
+if sys.version_info < (3, 11):  # noqa: UP036
+    sys.exit(f"google-ads-skill needs Python 3.11+ (found {sys.version_info[0]}.{sys.version_info[1]}).")
+
 SCRIPT_DIR = Path(__file__).resolve().parent
-REPO_ROOT = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 import secret_guard  # noqa: E402
 
-DEFAULT_LEDGER = REPO_ROOT / "memory" / "lessons.local.jsonl"
+
+def default_ledger_path() -> Path:
+    state_home = os.environ.get("XDG_STATE_HOME", "").strip()
+    base = Path(state_home) if state_home else Path.home() / ".local" / "state"
+    return base / "google-ads-skill" / "lessons.jsonl"
+
 
 VALID_CATEGORIES = (
     "search_term_leak",
@@ -85,14 +99,14 @@ def cmd_synthesize(args: argparse.Namespace) -> int:
     for r in rows[-25:]:
         cat = r.get("category", "")
         target = {
-            "search_term_leak": "scripts/gads.py -> WASTE_PATTERNS & templates/universal-negatives.json",
+            "search_term_leak": "scripts/gads.py -> WASTE_PATTERNS & assets/universal-negatives.json",
             "conversion_leak": "scripts/gsuite_telemetry.py -> cmd_ga4_funnel diagnostic_flags",
             "cpc_starvation": "scripts/gads.py -> run_deep_audit check #4",
             "copy_loser": "scripts/research_vault.py -> SLOP_WORDS / lint_rsa_payload",
-            "copy_winner": "references/human-copy-architecture.md -> Proven Hook Library",
+            "copy_winner": "references/ad-library-and-human-copy.md -> headline buckets",
             "api_constraint": "scripts/gads.py -> NON_RETRYABLE_ADS_CODES / query validator",
             "cannibalization": "scripts/gsuite_telemetry.py -> cmd_gsc_organic_moat thresholds",
-        }.get(cat, "evals/run_evals.py")
+        }.get(cat, "tests/test_skill.py")
         proposals.append(
             {
                 "category": cat,
@@ -106,9 +120,9 @@ def cmd_synthesize(args: argparse.Namespace) -> int:
             {
                 "total_lessons": len(rows),
                 "by_category": dict(by_cat),
-                "2026_2027_rule": (
-                    "Promote recurring lessons into executable code inside `scripts/` + an offline test in `evals/run_evals.py`, "
-                    "NOT prose paragraphs in `SKILL.md` (protect token efficiency & deterministic enforcement)."
+                "rule": (
+                    "Promote recurring lessons into executable code inside `scripts/` plus an offline test in "
+                    "`tests/test_skill.py`, not prose paragraphs in `SKILL.md`."
                 ),
                 "codification_queue": proposals,
             },
@@ -119,18 +133,24 @@ def cmd_synthesize(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Ad Ex Machina — Telemetry-Driven Skill Self-Improvement Engine.")
-    p.add_argument("--ledger", default=str(DEFAULT_LEDGER))
+    p = argparse.ArgumentParser(description="google-ads-skill: record scrubbed lessons and map them to code changes.")
+    p.add_argument(
+        "--ledger",
+        default=str(default_ledger_path()),
+        help="Ledger path (default: $XDG_STATE_HOME/google-ads-skill/lessons.jsonl)",
+    )
     sub = p.add_subparsers(dest="command", required=True)
 
     sp_rec = sub.add_parser("record", help="Record an empirical campaign/API lesson (auto-scrubbed of PII/secrets)")
     sp_rec.add_argument("--category", choices=VALID_CATEGORIES, required=True)
     sp_rec.add_argument("--observation", required=True, help="What happened in production")
-    sp_rec.add_argument("--evidence", required=True, help="Metric or error proof (e.g. '16 form_start -> 0 form_submit on mobile')")
+    sp_rec.add_argument(
+        "--evidence", required=True, help="Metric or error proof (e.g. '16 form_start -> 0 form_submit on mobile')"
+    )
     sp_rec.add_argument("--guardrail", required=True, help="Deterministic check or negative pattern to add")
     sp_rec.set_defaults(func=cmd_record)
 
-    sp_syn = sub.add_parser("synthesize", help="Map recorded lessons to deterministic script & eval upgrades")
+    sp_syn = sub.add_parser("synthesize", help="Map recorded lessons to script, asset and test changes")
     sp_syn.set_defaults(func=cmd_synthesize)
 
     return p

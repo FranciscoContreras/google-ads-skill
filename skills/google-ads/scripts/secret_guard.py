@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
 """secret_guard.py — Pre-flight and pre-publish credential & PII scanner.
 
-Blocks accidental exposure of Google Ads developer tokens, OAuth client secrets,
-refresh tokens, GCP keys, service-account PEM blocks, live 10-digit customer IDs,
+Blocks accidental exposure of OAuth client secrets, refresh tokens, legacy
+developer tokens, GCP keys, service-account PEM blocks, live 10-digit customer IDs,
 and non-placeholder email addresses across repositories, prompts, and logs.
 
-Zero third-party dependencies (Python 3.10+ stdlib).
+Zero third-party dependencies (Python 3.11+ stdlib).
 """
 
 from __future__ import annotations
@@ -16,9 +20,12 @@ import os
 import re
 import stat
 import sys
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Iterable
+
+if sys.version_info < (3, 11):  # noqa: UP036
+    sys.exit(f"google-ads-skill needs Python 3.11+ (found {sys.version_info[0]}.{sys.version_info[1]}).")
 
 PLACEHOLDER_MARKERS = (
     "YOUR_",
@@ -99,7 +106,7 @@ SECRET_RULES: list[tuple[str, re.Pattern[str], str]] = [
     (
         "yaml_developer_token",
         re.compile(r"(?i)^\s*developer_token\s*[:=]\s*['\"]?([A-Za-z0-9_-]{22})['\"]?\s*(?:#.*)?$"),
-        "22-character Google Ads developer_token assignment",
+        "22-character Google Ads developer_token assignment (legacy; developer tokens are no longer needed)",
     ),
     (
         "ssh_root_host",
@@ -189,9 +196,8 @@ def scan_paths(paths: Iterable[Path], strict_cids: bool = True) -> list[Finding]
         for file_path in iter_files(target):
             # Flag forbidden credential filenames directly if present in a scanned tree
             lower_name = file_path.name.lower()
-            if (
-                lower_name in {".google-ads.yaml", "google-ads.yaml", ".env", ".env.local", ".env.production"}
-                or ("client_secret" in lower_name and not lower_name.endswith(".example"))
+            if lower_name in {".google-ads.yaml", "google-ads.yaml", ".env", ".env.local", ".env.production"} or (
+                "client_secret" in lower_name and not lower_name.endswith(".example")
             ):
                 all_findings.append(
                     Finding(
@@ -216,7 +222,7 @@ def scan_paths(paths: Iterable[Path], strict_cids: bool = True) -> list[Finding]
 
 
 def ensure_outside_git(credential_path: str | Path) -> tuple[bool, str]:
-    """Verify a credential file sits outside any Git working tree and has 0600 permissions."""
+    """Verify a credential file sits outside any Git work tree and has 0600 permissions."""
     resolved = Path(credential_path).expanduser().resolve()
     for parent in [resolved.parent, *resolved.parent.parents]:
         if (parent / ".git").exists():
@@ -250,7 +256,9 @@ def scrub_text(text: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Scan files/directories for leaked credentials or live IDs.")
     parser.add_argument("paths", nargs="*", default=["."], help="Files or directories to scan (default: .)")
-    parser.add_argument("--allow-cids", action="store_true", help="Allow dashed 10-digit customer IDs (for local runtime scratchpads)")
+    parser.add_argument(
+        "--allow-cids", action="store_true", help="Allow dashed 10-digit customer IDs (for local runtime scratchpads)"
+    )
     parser.add_argument("--check-cred-file", help="Verify a credential file sits outside Git with 0600 permissions")
     parser.add_argument("--json", action="store_true", help="Emit findings as JSON")
     args = parser.parse_args(argv)
@@ -267,12 +275,20 @@ def main(argv: list[str] | None = None) -> int:
     findings = scan_paths(targets, strict_cids=not args.allow_cids)
 
     if args.json:
-        print(json.dumps({"clean": len(findings) == 0, "count": len(findings), "findings": [asdict(f) for f in findings]}, indent=2))
+        print(
+            json.dumps(
+                {"clean": len(findings) == 0, "count": len(findings), "findings": [asdict(f) for f in findings]},
+                indent=2,
+            )
+        )
     else:
         if not findings:
             print(f"secret_guard: CLEAN ({len(targets)} target(s) scanned, 0 credential or PII leaks).")
         else:
-            print(f"secret_guard: BLOCKED — {len(findings)} potential leak(s) detected (values suppressed):", file=sys.stderr)
+            print(
+                f"secret_guard: BLOCKED — {len(findings)} potential leak(s) detected (values suppressed):",
+                file=sys.stderr,
+            )
             for f in findings:
                 print(f"  [{f.rule}] {f.path}:{f.line} — {f.description}", file=sys.stderr)
     return 0 if not findings else 5
