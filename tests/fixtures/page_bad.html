@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head><title>Fixture bad page</title>
+<script src="https://www.googletagmanager.com/gtag/js?id=AW-123456789"></script>
+<script src="https://cdn.example.net/a.js"></script>
+<script src="https://tracker.example.org/b.js"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('consent', 'default', {'ad_storage':'denied','analytics_storage':'denied'});
+gtag('js', new Date());
+gtag('config', 'AW-123456789');
+document.querySelector('button').addEventListener('click', function () {
+  gtag('event', 'conversion', {value: 1});
+});
+</script></head>
+<body>
+<form action="/lead" method="post"><input name="email"><button>Send</button></form>
+<a href="tel:+15550100100">Call us</a>
+</body></html>

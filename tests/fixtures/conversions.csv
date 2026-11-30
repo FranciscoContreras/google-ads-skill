@@ -1,0 +1,5 @@
+event_time,transaction_id,gclid,gbraid,wbraid,email,phone,first_name,last_name,postal_code,country,conversion_value,currency,consent_ad_user_data,consent_ad_personalization
+2026-11-20T14:30:00-08:00,lead-1001:won,Cj0KCQexample001,,,Ada.Lovelace@Example.com,(555) 010-0100,Ada,Lovelace,93940,us,1500.50,usd,GRANTED,GRANTED
+2026-11-21T09:00:00Z,lead-1002:won,,,,grace@example.com,+1 555 010 0200,,,,,900,USD,GRANTED,DENIED
+2026-11-22T10:00:00Z,lead-1003:won,,,wbraid-example-003,,,,,,,,,GRANTED,
+2026-11-23T10:00:00Z,lead-1004:won,Cj0KCQexample004,,,,,,,,,250,USD,DENIED,DENIED

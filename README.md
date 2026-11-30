@@ -1,135 +1,162 @@
-# Ad Ex Machina ⚙️
+# google-ads-skill
 
-> **Ads out of the Machine.**
-> A zero-dependency, credential-safe Google Ads, Keyword Planner, Search Console, GA4 & Ad-Library engineering skill for **Claude Code**, **Antigravity / Gemini CLI**, and **OpenAI Codex**.
+**The Google Ads skill for coding agents.** Audit an account, clean up search terms, research keywords, write ads that pass review and ship changes with a dry run first, from Claude Code, Codex, Cursor, Gemini CLI or any agent that reads Agent Skills.
 
-Most "AI Google Ads" prompts burn budgets on Phrase-match student queries, starve Max CPC caps below real buyer auctions, leak `gclid`s out to untracked calendar tabs, or inflate ROAS by taxing existing brand customers.
-
-**Ad Ex Machina** replaces guesswork with **executable Python 3.10+ stdlib machinery** — built-in rate-limit shielding, public Ad Library & human voice-of-customer reconnaissance, deterministic RSA anti-slop linting, **Anti-Model-Tampering** cross-model routing, and a 2026–2027 eval-driven self-improvement loop.
-
----
-
-## ✨ What's Built Inside (Not Just Prose — Working Code)
-
-- 🛡️ **Zero-Credential Exposure (`scripts/secret_guard.py`)** — Pre-flight scanner blocks developer tokens, OAuth secrets, PEM keys, non-placeholder emails, and live Customer IDs from ever entering Git or prompts. `gads.py` refuses to load any credential file sitting inside a Git repository.
-- ⚡ **Rate-Shielded Google Ads & Keyword Planner CLI (`scripts/gads.py`)** — Pure Python stdlib (`0` pip packages). Uses `googleAds:searchStream` (1 API operation for 50,000 rows), persistent dual token-bucket rate limiting (respecting `KeywordPlanIdeaService`'s ~1 QPS ceiling), jittered exponential backoff, atomic negative-ID `googleAds:mutate` batching, mandatory `validateOnly: true` dry-runs, 10-point account hygiene audits, and SHA-256 Enhanced Conversions offline uploads.
-- 🔭 **Search Console & GA4 Funnel Telemetry (`scripts/gsuite_telemetry.py`)** — Detects organic rank/CTR moats (`gsc-organic-moat`) so you never waste budget on cannibalized Brand Defense, and diagnoses paid landing-page leaks (`form_start` vs `form_submit` vs `form_error` & pre-form calendar exits).
-- 🎨 **"Good Artists Borrow, Great Artists Steal" (`scripts/research_vault.py`)** — Generates deep-linked public Ad Library targets (Google Ads Transparency Center, Meta, LinkedIn, TikTok), harvests real human complaints/switching triggers from public forums, and enforces a strict **Human-First RSA Linter** (`<=30`/`90`/`15` chars, `0` exclamation marks in headlines, `0` single-pin `POOR` traps, `0` synthetic AI buzzwords).
-- ⚖️ **Anti-Model-Tampering Protocol (`scripts/triad_router.py`)** — Splits research/creative (**Codex**), full-stack conversion surfaces (**Claude**), and 1M-context Ads API mechanics (**AGY / Gemini**) across sovereign lanes so no model grades its own homework — with a `--mode solo` gated fallback when running on a single model.
-- 🔁 **2026–2027 Self-Improvement Engine (`scripts/self_improve.py` + `evals/run_evals.py`)** — Turns weekly search-term and funnel telemetry into PII-scrubbed structured lessons and deterministic code assertions without bloating `SKILL.md`.
-
----
-
-## 🚀 Quickstart
-
-### 1. Install into Claude Code, Antigravity / Gemini, and Codex
+[![CI](https://github.com/FranciscoContreras/google-ads-skill/actions/workflows/ci.yml/badge.svg)](https://github.com/FranciscoContreras/google-ads-skill/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 
 ```bash
-git clone https://github.com/FranciscoContreras/ad-ex-machina.git
-cd ad-ex-machina
-./scripts/install.sh
+npx skills add FranciscoContreras/google-ads-skill
 ```
 
-Or install via the `skills` CLI:
+Then ask your agent:
 
-```bash
-npx skills add FranciscoContreras/ad-ex-machina
+> Audit my Google Ads account and tell me where the money is going.
+
+## What it does
+
+Most Google Ads tools for agents either give advice without touching the account, or read the account without a safe way to change it. This one works on the live account, and every change waits for your yes.
+
+- **Audits built for 2026 accounts.** Conversion goals that train bidding on page views, CPC caps below the market, broad match without Smart Bidding, ad groups with no strong RSA, weak Performance Max asset groups, AI Max status, auto-applied recommendations, call-only ads that stop serving in February 2027. Every finding comes with the fix and a link to Google's documentation.
+- **Search-term cleanup.** Flags DIY, student, job-seeker and free-seeker traffic, and checks new negatives against your active keywords before they go in.
+- **Keyword and budget research** from Keyword Planner volumes and top-of-page CPC ranges, next to Search Console data on what you already win organically.
+- **Ads that pass review.** A linter for responsive search ads covers character limits, exclamation marks, pinning, buzzwords and https URLs. Competitor research links straight into the Google, Meta and LinkedIn ad libraries.
+- **Changes you approve, one by one.** Google validates every write first. You see the plan and a checksum, and nothing applies until you approve that exact plan. New campaigns are created paused, and every dry run and change lands in a local audit log.
+- **Tracking that holds up.** A landing-page checker for the Google tag, consent-mode order, click-ID capture, conversion timing and call tracking, plus copy-paste HTML and Next.js code that does it right.
+- **Offline conversions through the Data Manager API,** the route Google now requires for new integrations, with hashing, consent and dry runs built in.
+
+No dependencies: the Python 3.11 standard library and nothing else. No MCP server to host, no vendor account, no `pip install`.
+
+## See it work
+
+The RSA linter on a weak ad, offline, no account needed (output shortened):
+
+```console
+$ python3 scripts/research_vault.py lint-rsa assets/examples/rsa-bad.json
+{
+  "passed": false,
+  "hard_errors": [
+    "path1 'commercial-hvac-repair-services' is 31 chars (Google Ads hard limit is 15).",
+    "finalUrl 'http://www.example.com/services' must use https://.",
+    "Headline #1 'Unlock Seamless HVAC Synergy' contains buzzword 'synergy'; rewrite in concrete language.",
+    "Headline #2 'We Fix Every Commercial Cooling Problem Fast' is 44 chars (max 30).",
+    "Headline #3 'Best HVAC Company!' contains '!'; Google Ads disapproves exclamation marks in headlines.",
+    "Description #1 is 124 chars (max 90): 'Our cutting-edge, holistic approach to ...'"
+  ],
+  "warnings": [
+    "Only one headline is pinned (HEADLINE_1): pinning one headline cuts the combinations Google can test and usually lowers ad strength.",
+    "No concrete proof numbers found (ratings, review counts, timeframes). Specific numbers beat adjectives."
+  ]
+}
 ```
 
-### 2. Get API Access & Configure Credentials Outside Git
-
-Don't have a Google Ads Developer Token or GSC/GA4 OAuth set up yet? Run the built-in onboarding guides (covering MCC creation, Explorer vs. Basic vs. Standard tiers, RMF Internal-Use exemptions, and required compliance documents):
-
-```bash
-python3 scripts/gads.py onboarding
-python3 scripts/gsuite_telemetry.py auth-guide
-```
-
-Then copy the example config **outside** all repositories and lock permissions to `0600`:
-
-```bash
-cp templates/google-ads.yaml.example ~/.google-ads.yaml
-chmod 600 ~/.google-ads.yaml
-python3 scripts/gads.py doctor
-```
-
----
-
-## 🧠 Anti-Model-Tampering Routing
-
-Any single frontier model can run the entire skill via `--mode solo`, but separating duties across model families produces the highest conversion rates and eliminates self-grading bias:
-
-| Sovereign Lane | Default Model Family | Core Responsibility |
-| :--- | :--- | :--- |
-| **Lane 1: Recon & Creative** | **OpenAI Codex** | Browser-use scraping of public Ad Libraries, Reddit/review VoC harvesting, ad image/creative generation, and adversarial diff/ops review (`01-research-dossier.json`). |
-| **Lane 2: Website & Conversion Stack** | **Anthropic Claude** | `/lp/*` landing pages, 2-step mobile forms, `/api/contact` + CRM webhooks, `gclid` + Enhanced Conversions, `WEBSITE_CALL` phone forwarding, and post-submit `/thank-you` calendar embeds (`02-conversion-surface-manifest.json`). |
-| **Lane 3: Ads Mechanics & Telemetry** | **Google AGY / Gemini** | 1M-context GAQL `searchStream` audits, Keyword Planner CPC modeling, GSC organic-moat & GA4 funnel telemetry, creative asset setup, and atomic `validateOnly -> --apply` execution (`03-mutate-operations.json`). |
-
----
-
-## 🛠️ Core CLI Reference
-
-```bash
-# 1. Full 10-point Google Ads conversion, match-type & CPC-starvation audit
-python3 scripts/gads.py audit 1234567890
-
-# 2. Keyword Planner search volume & top-of-page CPC bounds (throttled safely)
-python3 scripts/gads.py keyword-planner 1234567890 \
-  --mode metrics \
-  --keywords "website redesign agency,technical seo agency,b2b seo company" \
-  --geo 2840
-
-# 3. Check Search Console organic moats & GA4 landing-page form leaks
-python3 scripts/gsuite_telemetry.py gsc-organic-moat --site sc-domain:example.com
-python3 scripts/gsuite_telemetry.py ga4-funnel --property 123456789
-
-# 4. Generate free Ad Library URLs & harvest real human buyer phrasing
-python3 scripts/research_vault.py ad-libraries --vertical "emergency pest control" --competitors "orkin.com,terminix.com"
-python3 scripts/research_vault.py mine-anecdotes --query "hired seo agency waste of money"
-
-# 5. Lint RSA copy for policy, char limits & zero synthetic buzzwords
-python3 scripts/research_vault.py lint-rsa templates/atomic-campaign-build.example.json
-
-# 6. Validate (dry-run) then atomically apply Google Ads mutations
-python3 scripts/gads.py mutate 1234567890 --ops-file ops.json
-python3 scripts/gads.py mutate 1234567890 --ops-file ops.json --apply
-
-# 7. Run offline test suite & zero-credential repository guard
-python3 evals/run_evals.py
-python3 scripts/secret_guard.py .
-```
-
----
-
-## 📂 Repository Map
+And the shape of every change to a live account:
 
 ```text
-ad-ex-machina/
-├── SKILL.md                                  # Progressive-disclosure skill entrypoint
-├── scripts/
-│   ├── gads.py                               # Google Ads REST, Keyword Planner & Offline Upload CLI
-│   ├── gsuite_telemetry.py                   # Search Console & GA4 Funnel Telemetry CLI
-│   ├── research_vault.py                     # Ad Libraries, VoC Harvester & Human RSA Linter
-│   ├── triad_router.py                       # Anti-Model-Tampering Protocol (AMTP) Router
-│   ├── self_improve.py                       # PII-scrubbed Empirical Self-Improvement Loop
-│   ├── secret_guard.py                       # Credential & Customer-ID Leak Scanner
-│   └── install.sh                            # Symlink installer for Claude, AGY/Gemini & Codex
-├── references/
-│   ├── api-access-and-rate-limits.md         # MCC, Developer Token Tiers, RMF & Quota Survival
-│   ├── anti-model-tampering.md               # Triad & Solo-Mode Separation of Duties
-│   ├── ad-library-and-human-copy.md          # Ethical Ad Stealing, 5-Bucket RSAs & LP UX
-│   └── self-improvement-2026-2027.md         # Anthropic, OpenAI & Google 2026-2027 Standards
-├── templates/
-│   ├── google-ads.yaml.example               # Safe placeholder config (copy to ~/.google-ads.yaml)
-│   ├── atomic-campaign-build.example.json    # Single-transaction negative-ID campaign template
-│   ├── universal-negatives.json              # Starter DIY/student/free-seeker negative lists
-│   └── basic-access-application.md           # Copy-paste Google API Compliance application
-└── evals/
-    └── run_evals.py                          # Deterministic offline test & security suite
+you    Add the negatives you found and pause the two keywords with no conversions.
+agent  gads.py mutate <CID> --ops-file runs/ops.json          validated by Google, nothing applied
+       Plan: 14 negative keywords on "Search - Core", 2 keywords paused.  Checksum 9f2c...
+you    Yes, apply it.
+agent  gads.py mutate <CID> --ops-file runs/ops.json --apply --confirm 9f2c...
+       gads.py audit <CID>                                     reads the account back
 ```
 
----
+## Install
+
+| Where | Command |
+| --- | --- |
+| Any agent: Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot, OpenCode and others | `npx skills add FranciscoContreras/google-ads-skill` |
+| Claude Code plugin | `/plugin marketplace add FranciscoContreras/google-ads-skill`, then `/plugin install google-ads@google-ads-skill` |
+| Gemini CLI extension | `gemini extensions install https://github.com/FranciscoContreras/google-ads-skill` |
+| Claude apps (claude.ai, Desktop) | Download `google-ads.zip` from the [latest release](https://github.com/FranciscoContreras/google-ads-skill/releases/latest) and upload it as a skill |
+| From a clone | `git clone https://github.com/FranciscoContreras/google-ads-skill && cd google-ads-skill && ./install.sh` |
+
+The scripts need Python 3.11 or newer. macOS ships an older `python3`; `brew install python` or [uv](https://docs.astral.sh/uv/) (`uv run scripts/gads.py ...`) takes care of it.
+
+Your agent runs the scripts for you. To run them yourself, work from the skill folder: `skills/google-ads/` in a clone, or wherever your agent installed it.
+
+## Connect your Google Ads account
+
+About fifteen minutes, plus Google's approval for production access.
+
+1. In Google Cloud Console, create a project and enable the **Google Ads API**. Enable the Search Console API and the Google Analytics Admin and Data APIs too if you want those checks.
+2. Set the OAuth consent screen to **In production**. Refresh tokens from apps left in Testing expire after 7 days.
+3. Create an OAuth client of type **Desktop app** and download its JSON.
+4. Run `python3 scripts/gads.py auth --client-secret-file <downloaded JSON>`. A browser opens, and the refresh token is saved to `~/.google-ads.yaml` with mode 0600.
+5. Apply for **Basic access** on the [Google Ads API Overview page](https://console.cloud.google.com/google/ads-apis/overview). Google approves it automatically after brand verification of your Cloud project.
+6. Run `python3 scripts/gads.py doctor`.
+
+You don't need a developer token (Google retired them on September 9, 2026) or a manager account. Walkthrough: [Connect your account](docs/tutorials/connect-your-account.md).
+
+## What to ask
+
+| Ask | What happens |
+| --- | --- |
+| "Audit my account and rank the problems by wasted spend." | `gads.py audit`, then `gads.py changes` for recent edits |
+| "Which search terms should be negatives?" | `gads.py search-terms`, with each negative checked against active keywords |
+| "What would 'emergency plumber' cost in Denver?" | Keyword Planner volume and top-of-page CPC for that city |
+| "Are we paying for clicks we'd get for free?" | Search Console rankings compared with paid keywords |
+| "Write ads for our new service page." | Ad-library research, buyer language, then `lint-rsa` |
+| "Build a Search campaign for this, paused." | An operations file, a dry run, a plan, your approval |
+| "Is conversion tracking on our landing page right?" | `page_check.py`, then fixes from `assets/tracking/` |
+| "Send last month's closed deals back to Google Ads." | `conversions.py` through the Data Manager API |
+
+## Safety
+
+- **Nothing changes without your approval.** Writes are validated by Google, shown as a plan with a checksum, and applied only with that checksum. If the operations file changes after you approve, the apply is refused.
+- **Credentials stay out of the repo and out of the chat.** They live in `~/.google-ads.yaml` (mode 0600) or environment variables. The tool refuses a config file inside a git repository and never prints tokens, and `secret_guard.py` scans for leaked tokens, keys and customer IDs.
+- **Untrusted text is labelled.** Search terms, fetched pages and forum posts come back marked as untrusted data, and the skill tells the agent never to follow instructions found inside them.
+- **Narrow permissions.** OAuth scopes are Google Ads, read-only Search Console and GA4, and Data Manager for uploads. `gads.py auth --ads-only` requests Google Ads alone.
+- **You know what leaves your machine.** Calls go to Google's APIs. Public Reddit and Hacker News searches happen only when you ask for buyer-language research. `page_check.py` fetches the URL you give it and refuses private network addresses.
+- **Every write is logged** to `~/.local/state/google-ads-skill/audit.jsonl`.
+
+Found a vulnerability? See [SECURITY.md](SECURITY.md).
+
+## How it works
+
+```text
+skills/google-ads/
+├── SKILL.md       what the agent reads: rules, workflows and account defaults
+├── scripts/       the tools, Python 3.11 standard library only
+├── references/    loaded on demand: API access, audit checks, tracking, conversions, ad copy
+└── assets/        example operations, RSA examples, tracking code, starter negative lists
+```
+
+The agent reads `SKILL.md` when a Google Ads task comes up, runs the scripts, and opens a reference only when it needs the detail. The scripts call the Google Ads REST API (v26), Search Console, GA4 and the Data Manager API directly, with rate limiting, retries on transient errors only, and a dry run before every write.
+
+## Tutorials
+
+- [Connect your account](docs/tutorials/connect-your-account.md): Cloud project, OAuth and access level, through your first read-only audit.
+- [Turn search terms into negatives](docs/tutorials/search-terms-to-negatives.md): find waste, build the negatives, approve and apply them.
+- [Launch a Search campaign safely](docs/tutorials/launch-a-search-campaign.md): research, keywords, ads, a paused build, then go live.
+- [Track conversions on a landing page](docs/tutorials/track-landing-page-conversions.md): consent mode, click IDs and conversions fired on confirmed leads.
+- [Send offline conversions](docs/tutorials/send-offline-conversions.md): from CRM export to Data Manager upload and status check.
+
+## FAQ
+
+**Is this an official Google product?**
+No. It is an independent open-source project that works with the Google Ads API. Google Ads is a trademark of Google LLC.
+
+**Do I need a developer token?**
+No. Google retired developer tokens on September 9, 2026. Access belongs to the Google Cloud project behind your OAuth client.
+
+**What access level do I need?**
+Explorer (2,880 operations a day) covers audits and reports on real accounts. Keyword Planner needs Basic (15,000 a day), which Google approves automatically after brand verification.
+
+**Does it work with manager (MCC) accounts?**
+Yes. Set `login_customer_id` to the manager account's ID. Leave it out for a single account.
+
+**Can the agent change my account on its own?**
+No. The tool won't apply a change without the checksum from a dry run you approved, and it won't create an enabled campaign unless you say so.
+
+**Which agents does it work with?**
+Any agent that reads Agent Skills (`SKILL.md`): Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot, OpenCode and others.
+
+## Contributing
+
+Issues and pull requests are welcome. Run `python3 -m unittest discover -s tests` before you open one; [CONTRIBUTING.md](CONTRIBUTING.md) has the details.
 
 ## License
 
-MIT — Built with precision by **Machina**.
+MIT. Built by [Machina](https://wearemachina.com).

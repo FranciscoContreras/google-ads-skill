@@ -44,6 +44,7 @@ if sys.version_info < (3, 11):  # noqa: UP036
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
+import gads  # noqa: E402
 import research_vault  # noqa: E402
 import secret_guard  # noqa: E402
 
@@ -110,6 +111,23 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def check_validated_checksum(ops_path: Path, ops: Any) -> list[str]:
+    """The ops file must still match the checksum `gads.py mutate` recorded when it last validated the file."""
+    record_path = gads.checksum_sidecar_path(ops_path)
+    hint = f"Run `gads.py mutate <CID> --ops-file {ops_path.name}` (validate only) and review the plan."
+    if not record_path.exists():
+        return [f"{ops_path.name} has no recorded validation ({record_path.name} is missing). {hint}"]
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        recorded = str(record["checksum"])
+        now = gads.canonical_checksum(str(record["customer_id"]), ops, bool(record.get("partial_failure", False)))
+    except (OSError, ValueError, KeyError, TypeError):
+        return [f"{record_path.name} is unreadable or incomplete. {hint}"]
+    if now != recorded:
+        return [f"{ops_path.name} changed after it was validated (recorded {recorded[:12]}, now {now[:12]}). {hint}"]
+    return []
+
+
 def cmd_plan(args: argparse.Namespace) -> int:
     ws = Path(args.workspace).resolve()
     ws.mkdir(parents=True, exist_ok=True)
@@ -151,7 +169,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
                 "verifier": "research",
                 "rule": (
                     "`03-mutate-operations.json` must pass `research_vault.py lint-rsa` (no buzzwords, at most "
-                    "30/90/15 characters) and `gads.py mutate` in `validateOnly` mode before `--apply`."
+                    "30/90/15 characters) and `gads.py mutate` in `validateOnly` mode before `--apply`; the gate "
+                    "also requires the file to still match the checksum recorded by that validation."
                 ),
             },
         ],
@@ -250,6 +269,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
             errors.append("Missing 03-mutate-operations.json.")
         else:
             ops = json.loads(ops_path.read_text(encoding="utf-8"))
+            errors.extend(check_validated_checksum(ops_path, ops))
             for idx, op in enumerate(ops):
                 # Extract any RSA creations/updates and enforce the copy linter + URL match
                 ad_op = op.get("adGroupAdOperation", {}).get("create") or op.get("adOperation", {}).get("update")

@@ -21,7 +21,7 @@ Access belongs to the **Google Cloud project that owns your OAuth client**. Deve
    ```bash
    python3 scripts/gads.py auth --client-secret-file ~/Downloads/client_secret_XXX.json
    ```
-   This opens a browser, receives the code on a loopback address (`127.0.0.1`, random port, PKCE), and writes `refresh_token` to `~/.google-ads.yaml` with mode 0600. It refuses a config path inside a Git work tree and never prints the token. By default it also requests the Search Console and GA4 read scopes so one token serves both scripts; pass `--ads-only` to request Google Ads alone.
+   This opens a browser, receives the code on a loopback address (`127.0.0.1`, random port, PKCE), and writes `refresh_token` to `~/.google-ads.yaml` with mode 0600. It refuses a config path inside a Git work tree and never prints the token. By default it also requests the Search Console and GA4 read scopes and the Data Manager scope (`https://www.googleapis.com/auth/datamanager`, used by `scripts/conversions.py`), so one token serves all scripts; pass `--ads-only` to request Google Ads alone.
 6. **Apply for Basic access** on the Google Ads API Overview page in Cloud Console: https://console.cloud.google.com/google/ads-apis/overview
 7. **Verify:** `python3 scripts/gads.py doctor`.
 8. Grant the same Google user access in Google Ads, in Search Console (Settings, Users and permissions) and in GA4 (Admin, Property access management, Viewer is enough).
@@ -49,7 +49,7 @@ Required Minimum Functionality (RMF) applies to tools offered to third-party adv
 
 ### Offline click uploads
 
-Since 2026-06-15, `UploadClickConversions` fails with `NotAllowlistedError.CUSTOMER_NOT_ALLOWLISTED_FOR_THIS_FEATURE` for Cloud projects (or legacy tokens) that had no offline click upload activity between 2025-12-17 and 2026-06-15. Google directs new integrations to the Data Manager API. `gads.py offline-upload` still works for allowlisted projects; this skill has no Data Manager client.
+Since 2026-06-15, `UploadClickConversions` fails with `NotAllowlistedError.CUSTOMER_NOT_ALLOWLISTED_FOR_THIS_FEATURE` for Cloud projects (or legacy tokens) that had no offline click upload activity between 2025-12-17 and 2026-06-15. Google directs new integrations to the Data Manager API. `gads.py offline-upload` still works for allowlisted projects. For the Data Manager path see `scripts/conversions.py` and [`offline-conversions.md`](offline-conversions.md).
 
 ## Part 2: Staying inside the limits
 
@@ -61,9 +61,13 @@ Google Ads applies several limits at once:
 
 `scripts/gads.py` applies these patterns in its transport layer.
 
+### API version
+
+`gads.py` pins `DEFAULT_API_VERSION = "v26"` (released 2026-10-14). Use `--api-version` or `api_version` in the config to override it. Only when the pinned version answers 404 (it has been sunset) does the tool probe older versions, warn on stderr to update the pin, and cache the result for a day. An explicit version never falls back.
+
 ### Use searchStream
 
-`googleAds:searchStream` returns the whole result set in one request, with no paging round trips. The audit runs in six requests instead of one per campaign or ad group.
+`googleAds:searchStream` returns the whole result set in one request, with no paging round trips. The audit shares and caches its queries for the run (about a dozen requests, one per resource, whatever the number of campaigns or ad groups), and a failing query only affects the checks that use it. See [`account-audit.md`](account-audit.md).
 
 ### Filter in GAQL
 
@@ -87,5 +91,12 @@ Do not call `keyword-planner` in a loop. Pass many keywords in one `generateKeyw
 
 ### Classify errors before retrying
 
-- **Retry with exponential backoff and jitter:** HTTP 429 when `retryDelay` is 120 seconds or less, 500, 502, 503, 504, `INTERNAL_ERROR`, `TRANSIENT_ERROR`.
-- **Fail fast:** `QUERY_ERROR`, `UNRECOGNIZED_FIELD`, `POLICY_FINDING`, `IMMUTABLE_FIELD`, `CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION`, `CUSTOMER_NOT_ALLOWLISTED_FOR_THIS_FEATURE`, the `DEVELOPER_TOKEN_*` codes, and `RESOURCE_EXHAUSTED` with `retryDelay` above 120 seconds (a daily quota ceiling). Retrying a permanent error only burns quota.
+Retries follow Google's rules (https://developers.google.com/google-ads/api/docs/best-practices/error-types and https://developers.google.com/google-ads/api/docs/best-practices/quotas), at most 5 attempts with exponential backoff and jitter (5, 10, 20, 40 seconds plus up to 2 seconds of random delay, longer when Google sends a `retryDelay`).
+
+- **Retry:** `TRANSIENT_ERROR`, `INTERNAL_ERROR`, `QuotaError.RESOURCE_TEMPORARILY_EXHAUSTED`, and HTTP 429 or 5xx responses that carry no other error code.
+- **Never retry:** `QuotaError.RESOURCE_EXHAUSTED` without a retry delay or with one above 120 seconds (the daily operation limit is spent; the error says it resets after the daily reset, so wait for that). With a delay of 120 seconds or less it is a short burst limit and is retried after that delay. Also never retry authentication, permission, validation or policy errors (`USER_PERMISSION_DENIED`, `AUTHENTICATION_ERROR`, `QUERY_ERROR`, `UNRECOGNIZED_FIELD`, `POLICY_FINDING`, `IMMUTABLE_FIELD`, `CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION`, `CUSTOMER_NOT_ALLOWLISTED_FOR_THIS_FEATURE`, the `DEVELOPER_TOKEN_*` codes). Retrying a permanent error only burns quota.
+- A 401 triggers one token refresh and one more attempt, nothing more.
+
+### Request IDs and the audit log
+
+Every response's `request-id` header is kept. It appears in error output and in the audit log record of each `mutate` and `offline-upload`. Quote it when you contact Google support. The log schema and the propose-and-confirm flow for writes are in [`account-audit.md`](account-audit.md).

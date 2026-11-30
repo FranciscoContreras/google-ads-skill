@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en"><head><title>Fixture good page</title>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('consent', 'default', {'ad_storage':'denied','analytics_storage':'denied','ad_user_data':'denied','ad_personalization':'denied','wait_for_update':500});
+</script>
+<script async src="https://www.googletagmanager.com/gtag/js?id=AW-123456789"></script>
+<script>
+gtag('js', new Date());
+gtag('config', 'AW-123456789');
+gtag('config', 'AW-123456789/CALLLABEL', {'phone_conversion_number': '(555) 010-0100'});
+const p = new URLSearchParams(location.search);
+for (const k of ['gclid','gbraid','wbraid']) { if (p.get(k)) document.cookie = k + '=' + p.get(k); }
+async function done(form, id) {
+  gtag('set', 'user_data', {email: form.email.value});
+  gtag('event', 'conversion', {send_to: 'AW-123456789/FORMLABEL', transaction_id: id});
+}
+</script></head>
+<body>
+<form action="/lead" method="post">
+<input type="email" name="email">
+<input type="hidden" name="gclid" value="">
+<input type="hidden" name="gbraid" value="">
+<input type="hidden" name="wbraid" value="">
+<button>Send</button>
+</form>
+<a href="tel:+15550100100">Call (555) 010-0100</a>
+</body></html>

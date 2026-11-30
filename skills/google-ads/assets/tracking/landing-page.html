@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Landing page tracking template</title>
+<!--
+  Copyable landing-page tracking for Google Ads. Replace the placeholders, then run
+  `python3 skills/google-ads/scripts/page_check.py --html-file <this file>` on your real page.
+
+  Placeholders: G-XXXXXXXXXX (Google Analytics 4 measurement id), AW-XXXXXXXXXX (Google Ads conversion id),
+  LABEL (form conversion label), CALL_LABEL (call-forwarding label), CALL_CLICK_LABEL (tel: click label),
+  and the phone number shown below.
+
+  Follows these Google pages:
+  - Consent mode, default before the tag, update on choice, wait_for_update, region:
+    https://developers.google.com/tag-platform/security/guides/consent
+  - Install the Google tag, gtag('js') and gtag('config'):
+    https://developers.google.com/tag-platform/gtagjs/install
+  - gtag command reference (set, config, event, send_to, event_callback):
+    https://developers.google.com/tag-platform/gtagjs/reference
+  - Recommended events (generate_lead; transaction_id is documented there for purchase events):
+    https://developers.google.com/tag-platform/gtagjs/reference/events
+  - Enhanced conversions, gtag('set','user_data', ...) with plaintext values and E.164 phone numbers:
+    https://support.google.com/google-ads/answer/13258081
+  - Calls from the website, phone_conversion_number must match the number on the page exactly:
+    https://support.google.com/google-ads/answer/6095883
+  - Auto-tagging and click ids (gclid, gbraid, wbraid):
+    https://support.google.com/google-ads/answer/9744275
+
+  Order matters: consent default, then the Google tag, then everything else. Conversions fire only after the
+  server confirms the lead. Not confirmed on a Google page: the cookie name and 90-day lifetime below are this
+  template's own choices (Google keeps click ids about 90 days).
+-->
+
+<!-- Consent default. Runs before the Google tag. All four signals. -->
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag() { dataLayer.push(arguments); }
+
+  gtag('consent', 'default', {
+    ad_storage: 'denied',
+    analytics_storage: 'denied',
+    ad_user_data: 'denied',
+    ad_personalization: 'denied',
+    wait_for_update: 500
+  });
+  // To deny by default only in the EEA and the UK, make the default above 'granted' and add a second,
+  // region-scoped default; the most specific region wins:
+  // gtag('consent', 'default', { ad_storage: 'denied', analytics_storage: 'denied', ad_user_data: 'denied',
+  //   ad_personalization: 'denied', wait_for_update: 500, region: ['AT', 'BE', 'DE', 'ES', 'FR', 'GB', 'IE', 'IT', 'NL'] });
+  // (List every EEA country plus GB; the short list above is only an illustration.)
+
+  // Call this from your consent banner. `granted` is true or false.
+  function applyConsent(granted) {
+    var state = granted ? 'granted' : 'denied';
+    gtag('consent', 'update', {
+      ad_storage: state,
+      analytics_storage: state,
+      ad_user_data: state,
+      ad_personalization: state
+    });
+    try { localStorage.setItem('consent_choice', state); } catch (e) { /* storage blocked */ }
+  }
+
+  // Returning visitor: apply the saved choice straight away.
+  try {
+    var savedChoice = localStorage.getItem('consent_choice');
+    if (savedChoice === 'granted' || savedChoice === 'denied') { applyConsent(savedChoice === 'granted'); }
+  } catch (e) { /* storage blocked */ }
+</script>
+
+<!-- Google tag. async so it does not block rendering. -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-XXXXXXXXXX"></script>
+<script>
+  gtag('js', new Date());
+  gtag('config', 'G-XXXXXXXXXX');
+  gtag('config', 'AW-XXXXXXXXXX');
+  // Call tracking: swaps the number below for a Google forwarding number on paid clicks.
+  // The value must match the number shown on the page exactly.
+  gtag('config', 'AW-XXXXXXXXXX/CALL_LABEL', { phone_conversion_number: '(555) 010-0100' });
+</script>
+
+<!-- Click-id capture: URL -> first-party cookie (90 days) -> hidden form fields. -->
+<script>
+  (function () {
+    var NAMES = ['gclid', 'gbraid', 'wbraid'];
+    var MAX_AGE = 90 * 24 * 60 * 60;
+    var secure = location.protocol === 'https:' ? '; Secure' : '';
+
+    function setCookie(name, value) {
+      document.cookie = name + '=' + encodeURIComponent(value) + '; max-age=' + MAX_AGE + '; path=/; SameSite=Lax' + secure;
+    }
+    function clearCookie(name) {
+      document.cookie = name + '=; max-age=0; path=/; SameSite=Lax' + secure;
+    }
+    function readCookie(name) {
+      var match = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
+      return match ? decodeURIComponent(match[1]) : '';
+    }
+
+    // A new click replaces the old one completely, so a stale gbraid never rides along with a new gclid.
+    var params = new URLSearchParams(location.search);
+    var arrived = NAMES.filter(function (n) { return params.get(n); });
+    if (arrived.length) {
+      NAMES.forEach(function (n) { return arrived.indexOf(n) >= 0 ? setCookie(n, params.get(n)) : clearCookie(n); });
+      setCookie('click_captured_at', new Date().toISOString());
+    }
+
+    window.getClickIds = function () {
+      var ids = {};
+      NAMES.forEach(function (n) { var v = readCookie(n); if (v) { ids[n] = v; } });
+      return ids;
+    };
+
+    document.addEventListener('DOMContentLoaded', function () {
+      var ids = window.getClickIds();
+      NAMES.forEach(function (n) {
+        document.querySelectorAll('input[name="' + n + '"]').forEach(function (input) { input.value = ids[n] || ''; });
+      });
+    });
+  })();
+</script>
+</head>
+
+<body>
+<h1>Request a quote</h1>
+
+<form id="lead-form" action="/api/leads" method="post">
+  <label>Name <input type="text" name="name" autocomplete="name" required></label>
+  <label>Email <input type="email" name="email" autocomplete="email" required></label>
+  <label>Phone <input type="tel" name="phone" autocomplete="tel"></label>
+  <input type="hidden" name="gclid" value="">
+  <input type="hidden" name="gbraid" value="">
+  <input type="hidden" name="wbraid" value="">
+  <button type="submit">Send</button>
+  <p id="lead-status" role="status"></p>
+</form>
+
+<p>Or call <a href="tel:+15550100100">(555) 010-0100</a></p>
+
+<!-- Submit with fetch. Fire conversions only on a 2xx response that returns a lead id. -->
+<script>
+  (function () {
+    var form = document.getElementById('lead-form');
+    var statusEl = document.getElementById('lead-status');
+    var sending = false;
+    var DEFAULT_COUNTRY_CODE = '+1'; // used when the visitor types a national number
+
+    function toE164(raw) {
+      var digits = String(raw || '').replace(/\D/g, '');
+      if (!digits) { return ''; }
+      return String(raw).trim().charAt(0) === '+' ? '+' + digits : DEFAULT_COUNTRY_CODE + digits;
+    }
+
+    function consentValue() {
+      try {
+        var choice = localStorage.getItem('consent_choice');
+        return choice === 'granted' ? 'GRANTED' : choice === 'denied' ? 'DENIED' : 'UNSPECIFIED';
+      } catch (e) { return 'UNSPECIFIED'; }
+    }
+
+    function payload() {
+      var data = {
+        name: form.elements.name.value,
+        email: form.elements.email.value,
+        phone: form.elements.phone.value,
+        landing_page_url: location.href,
+        consent_ad_user_data: consentValue(),
+        consent_ad_personalization: consentValue()
+      };
+      var ids = window.getClickIds();
+      Object.keys(ids).forEach(function (k) { data[k] = ids[k]; });
+      return data;
+    }
+
+    function onLeadConfirmed(leadId, data) {
+      // Reload and double-submit guard: one conversion per lead id per browser session.
+      var key = 'lead_fired_' + leadId;
+      try {
+        if (sessionStorage.getItem(key)) { return; }
+        sessionStorage.setItem(key, '1');
+      } catch (e) { /* storage blocked: the server-side lead id still de-duplicates in Google Ads */ }
+
+      // Enhanced conversions: plaintext here, the tag hashes it. Set before the conversion event.
+      var userData = { email: String(data.email || '').trim().toLowerCase() };
+      var phone = toE164(data.phone);
+      if (phone) { userData.phone_number = phone; }
+      gtag('set', 'user_data', userData);
+
+      // Google Ads conversion. transaction_id is the lead id and de-duplicates repeats.
+      gtag('event', 'conversion', { send_to: 'AW-XXXXXXXXXX/LABEL', transaction_id: leadId });
+
+      // Google Analytics 4 key event. transaction_id is not a documented generate_lead parameter, so none is sent.
+      gtag('event', 'generate_lead');
+    }
+
+    form.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      if (sending) { return; }
+      sending = true;
+      statusEl.textContent = 'Sending...';
+      var data = payload();
+      try {
+        var response = await fetch(form.action, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(data)
+        });
+        var body = response.ok ? await response.json().catch(function () { return null; }) : null;
+        if (response.ok && body && body.id) {
+          onLeadConfirmed(String(body.id), data);
+          statusEl.textContent = 'Thanks. We will be in touch.';
+          form.reset();
+        } else {
+          statusEl.textContent = 'Something went wrong. Please try again or call us.';
+        }
+      } catch (error) {
+        statusEl.textContent = 'Something went wrong. Please try again or call us.';
+      } finally {
+        sending = false;
+      }
+    });
+
+    // Tap-to-call. Fires on the tap, which shows intent, not a connected call.
+    document.querySelectorAll('a[href^="tel:"]').forEach(function (link) {
+      link.addEventListener('click', function () {
+        gtag('event', 'conversion', { send_to: 'AW-XXXXXXXXXX/CALL_CLICK_LABEL' });
+      });
+    });
+  })();
+</script>
+</body>
+</html>

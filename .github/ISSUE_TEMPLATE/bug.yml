@@ -1,0 +1,35 @@
+name: Bug report
+description: Something in the skill or its scripts does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste credentials, refresh tokens, developer tokens, customer data or the contents of
+        `~/.google-ads.yaml`. Replace account ids with placeholders.
+  - type: input
+    id: command
+    attributes:
+      label: Command or script
+      description: For example `conversions.py upload`, `page_check.py`, `gads.py audit`.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: Include the exit code and the error text, with ids and tokens removed.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Python version and operating system
+    validations:
+      required: true

@@ -1,0 +1,74 @@
+name: release
+
+# Push a tag such as v1.2.0. The workflow runs the tests, zips skills/google-ads so the archive has a top-level
+# google-ads/ folder (the layout the Claude apps accept for skill upload), and publishes a GitHub release with the
+# zip and the matching CHANGELOG.md section.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        python-version: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Secret scan
+        run: python skills/google-ads/scripts/secret_guard.py .
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Build the skill archive
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          (cd skills && zip -r -X "../dist/google-ads-${TAG}.zip" google-ads \
+            -x '*/__pycache__/*' '*.pyc' '*/.DS_Store')
+          if unzip -Z1 "dist/google-ads-${TAG}.zip" | grep -qv '^google-ads/'; then
+            echo "::error::archive has entries outside google-ads/"
+            exit 1
+          fi
+      - name: Extract the changelog section for this tag
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          awk -v v="$version" '
+            /^## / {
+              if (found) exit
+              if (index($0, "[" v "]") || index($0, "## " v) == 1) { found = 1; next }
+            }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "::error::CHANGELOG.md has no section for ${version}"
+            exit 1
+          fi
+      - name: Create the release
+        run: |
+          gh release create "$TAG" "dist/google-ads-${TAG}.zip" \
+            --title "$TAG" --notes-file notes.md --verify-tag

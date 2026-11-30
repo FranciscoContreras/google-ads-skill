@@ -45,15 +45,6 @@
     }
   },
   {
-    "campaignCriterionOperation": {
-      "create": {
-        "campaign": "customers/0000000000/campaigns/-2",
-        "language": "languageConstants/1000",
-        "negative": false
-      }
-    }
-  },
-  {
     "adGroupOperation": {
       "create": {
         "resourceName": "customers/0000000000/adGroups/-3",

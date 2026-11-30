@@ -434,7 +434,13 @@ class ReviewGateTests(unittest.TestCase):
 
             # 2. Clean mutation pointing to an approved URL must PASS
             clean_ops = json.loads(ATOMIC_EXAMPLE.read_text(encoding="utf-8"))
-            (ws / "03-mutate-operations.json").write_text(json.dumps(clean_ops), encoding="utf-8")
+            ops_path = ws / "03-mutate-operations.json"
+            ops_path.write_text(json.dumps(clean_ops), encoding="utf-8")
+            # Without a recorded validation the ads gate still refuses
+            self.assertEqual(triad_router.main(["verify-gate", "--workspace", str(ws), "--gate", "all"]), 3)
+            # Record the checksum `gads.py mutate` writes after a successful validate, then the gate passes
+            record = {"checksum": gads.canonical_checksum("0000000000", clean_ops, False), "customer_id": "0000000000"}
+            gads.checksum_sidecar_path(ops_path).write_text(json.dumps(record), encoding="utf-8")
             self.assertEqual(triad_router.main(["verify-gate", "--workspace", str(ws), "--gate", "all"]), 0)
 
     def test_old_gate_key_is_accepted_as_alias_and_default_mode_is_solo(self) -> None:
