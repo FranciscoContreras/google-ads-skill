@@ -35,4 +35,4 @@ Keep them small and focused. Fill in the template, tick the box if the change to
 
 ## Releases
 
-Versions follow [Semantic Versioning](https://semver.org/). To release, update `CHANGELOG.md` and the version in `.claude-plugin/plugin.json`, `gemini-extension.json`, `pyproject.toml` and the `SKILL.md` metadata, then push a `vX.Y.Z` tag. The release workflow runs the tests and attaches `google-ads.zip` for the Claude apps.
+Versions follow [Semantic Versioning](https://semver.org/). To release, update `CHANGELOG.md` and the version in `.claude-plugin/plugin.json`, `gemini-extension.json`, `pyproject.toml` and the `SKILL.md` metadata, then push a `vX.Y.Z` tag. The release workflow runs the tests and attaches `google-ads-<version>.zip` for the Claude apps.

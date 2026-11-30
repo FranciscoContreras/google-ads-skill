@@ -19,7 +19,7 @@ First release as `google-ads-skill` (previously `ad-ex-machina`).
 - Copyable tracking code in `assets/tracking/` for plain HTML and the Next.js App Router, plus a lead schema for CRMs.
 - `lint-rsa` accepts one spec, a list of specs or a mutate file, with good and bad example ads.
 - Five tutorials in `docs/tutorials/`.
-- CI on Python 3.11 to 3.14 with pinned actions, Dependabot, issue and pull request templates, and a release workflow that attaches `google-ads.zip` for the Claude apps.
+- CI on Python 3.11 to 3.14 with pinned actions, Dependabot, issue and pull request templates, and a release workflow that attaches `google-ads-<version>.zip` for the Claude apps.
 
 ### Changed
 

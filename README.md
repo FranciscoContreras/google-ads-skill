@@ -69,7 +69,7 @@ agent  gads.py mutate <CID> --ops-file runs/ops.json --apply --confirm 9f2c...
 | Any agent: Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot, OpenCode and others | `npx skills add FranciscoContreras/google-ads-skill` |
 | Claude Code plugin | `/plugin marketplace add FranciscoContreras/google-ads-skill`, then `/plugin install google-ads@google-ads-skill` |
 | Gemini CLI extension | `gemini extensions install https://github.com/FranciscoContreras/google-ads-skill` |
-| Claude apps (claude.ai, Desktop) | Download `google-ads.zip` from the [latest release](https://github.com/FranciscoContreras/google-ads-skill/releases/latest) and upload it as a skill |
+| Claude apps (claude.ai, Desktop) | Download `google-ads-<version>.zip` from the [latest release](https://github.com/FranciscoContreras/google-ads-skill/releases/latest) and upload it as a skill |
 | From a clone | `git clone https://github.com/FranciscoContreras/google-ads-skill && cd google-ads-skill && ./install.sh` |
 
 The scripts need Python 3.11 or newer. macOS ships an older `python3`; `brew install python` or [uv](https://docs.astral.sh/uv/) (`uv run scripts/gads.py ...`) takes care of it.
