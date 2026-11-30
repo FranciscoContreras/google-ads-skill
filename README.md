@@ -24,6 +24,7 @@ Most Google Ads tools for agents either give advice without touching the account
 - **Ads that pass review.** A linter for responsive search ads covers character limits, exclamation marks, pinning, buzzwords and https URLs. Competitor research links straight into the Google, Meta and LinkedIn ad libraries.
 - **Changes you approve, one by one.** Google validates every write first. You see the plan and a checksum, and nothing applies until you approve that exact plan. New campaigns are created paused, and every dry run and change lands in a local audit log.
 - **Tracking that holds up.** A landing-page checker for the Google tag, consent-mode order, click-ID capture, conversion timing and call tracking, plus copy-paste HTML and Next.js code that does it right.
+- **More than one model on every build.** Research, landing-page work and ads changes go to different model families (Claude, Codex, Gemini or Antigravity, whichever you have), and each result is reviewed by a model that didn't write it. With one model installed, or when a handoff fails, the work falls back to the model you're using, under the same checks.
 - **Offline conversions through the Data Manager API,** the route Google now requires for new integrations, with hashing, consent and dry runs built in.
 
 No dependencies: the Python 3.11 standard library and nothing else. No MCP server to host, no vendor account, no `pip install`.
@@ -123,7 +124,7 @@ skills/google-ads/
 └── assets/        example operations, RSA examples, tracking code, starter negative lists
 ```
 
-The agent reads `SKILL.md` when a Google Ads task comes up, runs the scripts, and opens a reference only when it needs the detail. The scripts call the Google Ads REST API (v26), Search Console, GA4 and the Data Manager API directly, with rate limiting, retries on transient errors only, and a dry run before every write.
+The agent reads `SKILL.md` when a Google Ads task comes up, runs the scripts, and opens a reference only when it needs the detail. For builds, `triad_router.py` hands research, site work and ads changes to different installed models, has each result reviewed by another model family, and gates every stage; set `GOOGLE_ADS_SKILL_MODELS=claude` (or `none`) to keep everything on one model. The scripts call the Google Ads REST API (v26), Search Console, GA4 and the Data Manager API directly, with rate limiting, retries on transient errors only, and a dry run before every write.
 
 ## Tutorials
 
@@ -149,6 +150,9 @@ Yes. Set `login_customer_id` to the manager account's ID. Leave it out for a sin
 
 **Can the agent change my account on its own?**
 No. The tool won't apply a change without the checksum from a dry run you approved, and it won't create an enabled campaign unless you say so.
+
+**Does it really use several models?**
+Yes, when you have them. `triad_router.py models` shows what it found. Each build stage goes to a different model family and is reviewed by another; with a single model it falls back to that model under the same gates. Handed-off models never change your account.
 
 **Which agents does it work with?**
 Any agent that reads Agent Skills (`SKILL.md`): Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot, OpenCode and others.

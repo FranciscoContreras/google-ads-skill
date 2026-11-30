@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-11-30
+
+### Added
+
+- Multi-model builds by default. `triad_router.py` detects Claude Code, Codex, Gemini CLI and Antigravity (`models`), gives research, site and tracking work, and ads changes to different model families, and assigns each stage a reviewer from another family. `handoff --run` starts the assigned model headless with its sandbox and approvals on; a missing or failing model falls back to the base model (exit 10). In multi mode every gate needs an approved review from a different family.
+- `GOOGLE_ADS_SKILL_MODELS` and `--models` limit which models are used; `none` forces the base model alone.
+
+### Changed
+
+- `plan` defaults to `--mode auto` (multi-model when two or more families are available, otherwise the base model). `triad` remains an alias of `multi`.
+- GitHub Actions bumped to checkout v7.0.1, setup-python v7.1.0 and ruff-action v4.1.0; Dependabot now groups action updates into one weekly pull request.
+
 ## [1.0.0] - 2026-11-29
 
 First release as `google-ads-skill` (previously `ad-ex-machina`).

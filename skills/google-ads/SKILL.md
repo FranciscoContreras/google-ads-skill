@@ -4,7 +4,7 @@ description: Run Google Ads through the API. Audit accounts, clean up search ter
 license: MIT
 compatibility: Python 3.11 or newer, standard library only. Needs network access to Google APIs and a Google Cloud OAuth client.
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
   homepage: "https://github.com/FranciscoContreras/google-ads-skill"
 ---
 
@@ -111,9 +111,16 @@ These are this skill's defaults, not Google rules. Explain them when they apply,
 - **Target by presence.** Reach people in the area rather than people interested in it, unless the business serves visitors.
 - **Landing pages close the loop.** Tracked calls on every paid page, short forms, scheduling only after the lead is captured, conversions fired on confirmed success.
 
-## Optional review gates
+## Multi-model builds
 
-For larger builds, split research, site work and ads changes into stages with a written handoff and a check between each (`triad_router.py`), so the model that made a change is not its only reviewer. Solo mode, the default, runs the stages in order with one model. See [references/review-gates.md](references/review-gates.md).
+Any build that spans research, site or tracking work and ads changes (a new campaign, a landing page with its tracking, a relaunch) uses more than one model by default, so no model grades its own work:
+
+1. `python3 scripts/triad_router.py plan --workspace runs/<name> --mission "..."` detects Claude Code, Codex, Gemini CLI and Antigravity, gives each stage to a different model family, and assigns each stage a reviewer from another family. With only one model available it reverts to the base model (you) for every stage, under the same gates.
+2. For each stage assigned to another model: `python3 scripts/triad_router.py handoff --workspace runs/<name> --lane <research|site_and_tracking|ads_changes> --run`. Exit 10 means that model was missing or failed; do the stage yourself.
+3. Get each artifact reviewed by its assigned reviewer: `handoff --lane <lane> --review --run`, or write `reviews/<lane>.json` yourself when you are the reviewer.
+4. `python3 scripts/triad_router.py verify-gate --workspace runs/<name> --gate all`, then the "Make a change" path with the user's approval. Handed-off models prepare files; they never write to the account.
+
+`GOOGLE_ADS_SKILL_MODELS=claude` limits the build to one model family, and `none` forces the base model alone. Details: [references/review-gates.md](references/review-gates.md).
 
 ## Keeping the skill current
 

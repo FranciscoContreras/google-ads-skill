@@ -443,12 +443,16 @@ class ReviewGateTests(unittest.TestCase):
             gads.checksum_sidecar_path(ops_path).write_text(json.dumps(record), encoding="utf-8")
             self.assertEqual(triad_router.main(["verify-gate", "--workspace", str(ws), "--gate", "all"]), 0)
 
-    def test_old_gate_key_is_accepted_as_alias_and_default_mode_is_solo(self) -> None:
+    def test_old_gate_key_is_accepted_and_default_mode_is_auto_falling_back_to_solo(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp) / "mission"
-            self.assertEqual(triad_router.main(["plan", "--workspace", str(ws), "--mission", "m"]), 0)
+            # Default mode is auto (multi-model first); with every other model disabled it reverts to solo.
+            rc = triad_router.main(["plan", "--workspace", str(ws), "--mission", "m", "--models", "none"])
+            self.assertEqual(rc, 0)
             manifest = json.loads((ws / triad_router.MANIFEST_NAME).read_text(encoding="utf-8"))
-            self.assertEqual(manifest["execution_mode"], "solo")
+            self.assertEqual(manifest["mode_requested"], "auto")
+            self.assertEqual(manifest["mode_resolved"], "solo")
+            self.assertTrue(manifest["fallback_reason"])
             stub = json.loads((ws / "02-conversion-surface-manifest.json").read_text(encoding="utf-8"))
             self.assertIn("no_untracked_exits_before_conversion", stub)
 
