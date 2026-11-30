@@ -1,0 +1,16 @@
+# Copy this template OUTSIDE all Git repositories:
+#   cp templates/google-ads.yaml.example ~/.google-ads.yaml
+#   chmod 600 ~/.google-ads.yaml
+#
+# NEVER store real credentials inside any project directory.
+
+developer_token: YOUR_DEVELOPER_TOKEN_HERE
+login_customer_id: 0000000000
+
+# Optional dedicated Desktop OAuth client (if omitted, gads.py falls back to gcloud ADC):
+# client_id: YOUR_OAUTH_CLIENT_ID_HERE
+# client_secret: YOUR_OAUTH_CLIENT_SECRET_HERE
+# refresh_token: YOUR_OAUTH_REFRESH_TOKEN_HERE
+
+# Optional GCP project ID for Search Console / GA4 quota attribution:
+# quota_project_id: your-gcp-project-example

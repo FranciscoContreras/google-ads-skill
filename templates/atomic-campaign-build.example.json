@@ -1,0 +1,131 @@
+[
+  {
+    "campaignBudgetOperation": {
+      "create": {
+        "resourceName": "customers/0000000000/campaignBudgets/-1",
+        "name": "Search - High Intent Buyers",
+        "amountMicros": "50000000",
+        "deliveryMethod": "STANDARD",
+        "explicitlyShared": false
+      }
+    }
+  },
+  {
+    "campaignOperation": {
+      "create": {
+        "resourceName": "customers/0000000000/campaigns/-2",
+        "name": "Search - Core Commercial Exact",
+        "status": "PAUSED",
+        "advertisingChannelType": "SEARCH",
+        "campaignBudget": "customers/0000000000/campaignBudgets/-1",
+        "networkSettings": {
+          "targetGoogleSearch": true,
+          "targetSearchNetwork": false,
+          "targetContentNetwork": false,
+          "targetPartnerSearchNetwork": false
+        },
+        "geoTargetTypeSetting": {
+          "positiveGeoTargetType": "PRESENCE",
+          "negativeGeoTargetType": "PRESENCE_OR_INTEREST"
+        },
+        "targetSpend": {
+          "cpcBidCeilingMicros": "24000000"
+        },
+        "containsEuPoliticalAdvertising": "DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING"
+      }
+    }
+  },
+  {
+    "campaignCriterionOperation": {
+      "create": {
+        "campaign": "customers/0000000000/campaigns/-2",
+        "geoTargetConstant": "geoTargetConstants/2840",
+        "negative": false
+      }
+    }
+  },
+  {
+    "campaignCriterionOperation": {
+      "create": {
+        "campaign": "customers/0000000000/campaigns/-2",
+        "language": "languageConstants/1000",
+        "negative": false
+      }
+    }
+  },
+  {
+    "adGroupOperation": {
+      "create": {
+        "resourceName": "customers/0000000000/adGroups/-3",
+        "name": "Technical SEO & Redesign Buyers",
+        "campaign": "customers/0000000000/campaigns/-2",
+        "status": "ENABLED",
+        "type": "SEARCH_STANDARD"
+      }
+    }
+  },
+  {
+    "adGroupCriterionOperation": {
+      "create": {
+        "adGroup": "customers/0000000000/adGroups/-3",
+        "status": "ENABLED",
+        "keyword": {
+          "text": "technical seo agency",
+          "matchType": "EXACT"
+        }
+      }
+    }
+  },
+  {
+    "adGroupCriterionOperation": {
+      "create": {
+        "adGroup": "customers/0000000000/adGroups/-3",
+        "status": "ENABLED",
+        "keyword": {
+          "text": "website redesign agency",
+          "matchType": "EXACT"
+        }
+      }
+    }
+  },
+  {
+    "adGroupAdOperation": {
+      "create": {
+        "adGroup": "customers/0000000000/adGroups/-3",
+        "status": "ENABLED",
+        "ad": {
+          "finalUrls": [
+            "https://www.example.com/lp/seo-services"
+          ],
+          "responsiveSearchAd": {
+            "path1": "seo-agency",
+            "path2": "teardown",
+            "headlines": [
+              {"text": "Technical & Local SEO Agency"},
+              {"text": "Website Redesign & SEO Team"},
+              {"text": "B2B & Multi-Location SEO"},
+              {"text": "5.0* Rated Across 120+ Reviews"},
+              {"text": "412% Organic Traffic Lift"},
+              {"text": "Tied to Tracked Calls & Leads"},
+              {"text": "Fix Crawl & Speed Debt First"},
+              {"text": "Fire Reporting-Only Agencies"},
+              {"text": "No 12-Month Agency Lock-In"},
+              {"text": "Month-to-Month Engagements"},
+              {"text": "You Own Every Page & Account"},
+              {"text": "Senior Engineers Only"},
+              {"text": "Same-Week Competitor Audit"},
+              {"text": "Transparent Fixed-Scope Plans"},
+              {"text": "Request Your Free Teardown"}
+            ],
+            "descriptions": [
+              {"text": "Tired of monthly PDF reports with zero leads? Work directly with senior SEO engineers."},
+              {"text": "We fix technical crawl and speed gaps first, then build pages that win buyer searches."},
+              {"text": "Month-to-month terms with 100% asset ownership. Every form and phone call tracked."},
+              {"text": "Request a 48-hour competitor SEO teardown and custom growth roadmap today."}
+            ]
+          }
+        }
+      }
+    }
+  }
+]

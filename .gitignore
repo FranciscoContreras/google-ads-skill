@@ -1,0 +1,32 @@
+# Credentials & OAuth artifacts — NEVER commit
+.env
+.env.*
+!.env.example
+*google-ads.yaml
+!*google-ads.yaml.example
+*client_secret*.json
+*client-secret*.json
+*oauth*.json
+*token*.json
+*service-account*.json
+*credentials*.json
+*.pem
+*.p12
+*.key
+
+# Local runtime caches, workspaces & self-improvement ledgers with live account context
+.cache/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+runs/
+workspaces/
+memory/lessons.local.jsonl
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
