@@ -1,0 +1,51 @@
+version = 1
+
+[accounts]
+operating_account = "1234567890"
+login_account = ""
+
+[export]
+path = "leads.csv"
+format = "csv"
+shape = "history"
+
+[columns]
+lead_id = "Lead ID"
+stage = "Stage"
+stage_time = "Stage changed at"
+gclid = "gclid"
+gbraid = "gbraid"
+wbraid = "wbraid"
+click_time = "click_captured_at"
+email = "Email"
+phone = "Phone"
+first_name = "First name"
+last_name = "Last name"
+postal_code = "Postal code"
+country = "Country"
+value = "Deal value"
+currency = "Currency"
+consent_ad_user_data = "consent_ad_user_data"
+consent_ad_personalization = "consent_ad_personalization"
+event_source = ""
+
+[defaults]
+phone_country_code = ""
+consent = ""
+event_source = "WEB"
+
+[stages.qualified]
+match = ["Qualified"]
+conversion_action_id = "555"
+value = "none"
+
+[stages.booked]
+match = ["Booked"]
+conversion_action_id = "666"
+value = 40
+currency = "EUR"
+
+[stages.won]
+match = ["Closed won", "Won"]
+conversion_action_id = "777"
+value = "column"

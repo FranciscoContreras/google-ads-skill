@@ -7,9 +7,9 @@ Auction costs shift, Google changes match behavior and API rules, and playbooks 
 - **Keep SKILL.md short.** It is loaded every time the skill activates. Put long tables in `references/` (read on demand) and mechanical checks in `scripts/` (no context cost until run).
 - **Checks enforce, prose guides.** If an agent keeps making a mechanical mistake, such as a 32-character headline, an exclamation mark in a headline, or a campaign with a custom goal and overlapping standard goals, add a few lines to `scripts/research_vault.py` or `scripts/gads.py` and a test in `tests/test_skill.py`. Do not add another warning to SKILL.md.
 - **Hand over written artifacts.** Pass the research dossier, the conversion surface manifest and the mutate operations file between stages, not chat history. See [`review-gates.md`](./review-gates.md).
-- **Validate before you change state.** `validateOnly: true` checks every mutate batch and upload payload against Google's validators before `--apply`.
+- **Validate before you change state.** `validateOnly: true` checks every mutate batch and upload payload against Google's validators, and a live run needs that dry run's checksum.
 - **Read the whole report.** Waste hides in the long tail of a search-term report, so feed the full output into your analysis, not the top five rows.
-- **Close the loop with real outcomes.** Clicks and form submits are proxies. Upload qualified leads and closed deals (`gads.py offline-upload`) where your project is allowed to; since 2026-06-15 that call is limited to allowlisted Cloud projects, and Google directs new integrations to the Data Manager API.
+- **Close the loop with real outcomes.** Clicks and form submits are proxies. Upload qualified leads and closed deals with `conversions.py` through the Data Manager API, which Google directs new integrations to; see [`offline-conversions.md`](./offline-conversions.md). `gads.py offline-upload` remains for Cloud projects Google still allows on the older path (since 2026-06-15 that call is limited to allowlisted projects).
 
 ## Weekly loop
 

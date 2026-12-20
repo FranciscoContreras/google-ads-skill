@@ -2,6 +2,102 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [2.0.0] - 2026-12-20
+
+A safety and correctness release. Existing commands no longer invent money, mix credentials, turn campaigns on unnoticed, accept a live write that was never validated, repeat an ambiguous live write, or report a partial failure as success, and nothing assumes a US, USD or English account. Output shapes and the write rules change, hence the major version.
+
+### Breaking changes
+
+- **A live write needs a recorded dry run of exactly that plan, and each dry run allows one live run.** `gads.py mutate --apply`, `gads.py offline-upload --apply` and `conversions.py upload --send` are refused unless a dry run of the same input, accounts, credential and API version succeeded on this machine in the last 24 hours and has not been used yet. Computing the checksum yourself no longer works. To apply again, run the dry run again. Applying from another machine is refused.
+- **`--confirm <checksum>` is required on both uploaders**: `gads.py offline-upload --apply --confirm <checksum>` and `conversions.py upload --send --confirm <checksum>`. No refusal message prints the checksum any more; take it from the dry run's output.
+- **No implicit market.** Keyword Planner needs `--geo` and `--language` (or `GOOGLE_ADS_DEFAULT_GEO` / `GOOGLE_ADS_DEFAULT_LANGUAGE`, or `default_geo` / `default_language` in the config file); the old US and English defaults are gone. Phone numbers without a leading `+` need a country code (`--country-code`, `GOOGLE_ADS_PHONE_COUNTRY_CODE` or `phone_country_code`); without one they are skipped with a warning instead of being read as North American.
+- **No invented money.** The legacy uploader no longer sends 150.0 USD when a row has no value. Value and currency travel as a pair in both uploaders: give both or neither.
+- **Renamed money keys and a planner envelope.** `cost_usd` is now `cost`; `top_of_page_cpc_low_usd`, `top_of_page_cpc_high_usd` and `recommended_max_cpc_cap_usd` drop the `_usd`. `keyword-planner` prints `{"schema_version": 2, "currency", "results", "warnings"}` in both modes, and `search-terms` adds `schema_version`, `currency` and `warnings`. A missing CPC estimate is `null`, not `0`, and amounts are no longer rounded to cents.
+- **Strict customer ids.** Account arguments accept ten digits or `123-456-7890` and nothing else, in both scripts. Conversion action ids must be positive whole numbers.
+- **New exit codes.** `6` partial failure and `7` outcome unknown, in `gads.py` and `conversions.py`. Exit 7 means the request went out and no definite answer came back: read the account back before doing anything else.
+- **No abbreviated flags.** `--appl`, `--conf` or `--s` are errors; spell flags out.
+- **Operations are checked before a plan is built.** An update needs an `updateMask` that covers every field it sets; wildcard masks, two wrappers or two actions in one operation, duplicate JSON keys, a top-level `geoTargetConstant` on a campaign criterion, and `--partial-failure` with temporary ids are refused.
+- **Status and flag values are checked.** On campaigns, ad groups, ads, keywords and campaign criteria, `status` must be exactly `ENABLED`, `PAUSED` or `REMOVED`; `null`, numbers, lower case and unknown names are refused before a plan is built. A new campaign counts as turned on unless its status is `PAUSED` or `REMOVED`. `negative`, `explicitlyShared` and the `networkSettings` flags must be `true` or `false`, and `advertisingChannelType` must be a channel name such as `SEARCH`.
+- **Telemetry output is wrapped.** `gsuite_telemetry.py gsc-sites` prints its list under `sites` and `ga4-properties` under `properties`, and both, with `ga4-funnel`, mark their output as untrusted third-party text.
+- **Audit outcomes.** `applied_with_partial_failure` is now `partial_failure`, and the vocabulary is closed (see `references/account-audit.md`). Refusals record `validate_only: null`.
+- **`conversions.py status`** renames `events_ingested` to `records_submitted`, reports the newest attempt even when its outcome is unknown, and exits non-zero for a failed or partially failed request.
+
+### Added
+
+- `write_guard.py`: shared approval records, private-file helpers and input checks for every live write.
+- `feedback.py`, a conversion feedback loop. It reads a CRM or spreadsheet export through a mapping written once (`init` writes a commented template), works out which lead stages Google has not received, and plans one Data Manager batch per conversion action with a single plan checksum (exit 8 when a plan is waiting). The plan shows per stage and currency the exact count, total, smallest, median and largest value, and flags a largest value over 100 times the median; it lists rejected, changed and held items even when nothing is new, and warns on every plan that starts with no send history, when two stages share a conversion action, and when sent stages now name another action. `send` needs that checksum and goes through `conversions.py`'s guarded path. State per transaction id, one history per operating account, records what was received, holds anything unknown for a decision (`resolve`), reports a changed value instead of resending it, and remembers every label a stage key has matched, so a key renamed in one step or several is refused unless the new stage declares `takes_over`. `status --online` follows each request until Google gives a final answer. `setup` is a read-only checklist that prints no export text unless asked with `--list-columns`, and `schedule` prints a daily plan job for launchd, systemd, cron or Task Scheduler without installing it. See `references/conversion-feedback-loop.md` and `docs/tutorials/close-the-loop.md`.
+- `conversions.py` exposes `make_plan`, `dry_run`, `live_run` and `fetch_request_status` for use in process. The command-line behaviour and output are unchanged; `live_run` recomputes the checksum of what it is about to send and refuses a plan changed after its dry run.
+- Next.js template: an opt-in lead forwarder (`lib/lead-forwarder.ts`). With `LEAD_WEBHOOK_URL` and `LEAD_WEBHOOK_SECRET` set, `saveLead` posts the lead to an HTTPS webhook with a bearer secret and accepts it only on a 2xx reply of at most 64 KB carrying a short printable id; without them it still fails until connected.
+- `assets/tracking/lead-schema.md` shows the `feedback.py` mapping for an export of the lead table.
+- `--event-source` on `conversions.py lint`, `build` and `upload` (`WEB`, `APP`, `IN_STORE`, `PHONE`, `MESSAGE`, `OTHER`; default `WEB`), overridable per row.
+- `references/security-and-setup.md`: setting up the OAuth client, where credentials live, rotation, what the write checks protect against and what they do not, and what to do after a leak.
+- Plan lines name every target resource, show each masked field with its new value or as cleared, and show bids, budgets with their monthly charging limit, networks, location settings, goal flags, URLs and ad text, with exact amounts in the account currency when known.
+- Plan warnings for turning on an existing campaign, ad group, ad or keyword, and for new children created on under an existing campaign.
+- Plan warnings for a Search campaign on the Display Network or search partners, a removed criterion that may be a negative or an exclusion, a change to conversion goals, and a change to a budget the batch shows is shared.
+- `gads.py setup` (and `setup --non-interactive`): an offline JSON checklist of the install, with a fix for each open item. It reads no input, opens nothing, writes nothing and makes no request, and it states that spend limits are not enforced in this release.
+- `gads.py doctor --offline`, and `security_warnings` and `notes` in both doctor modes.
+- `page_check.py` reports the page's HTTP status and redirect chain as `http_status`; a 404 or 500 fails the run even when every tag is in place.
+- The review gates hash the reviewed artifact (`artifact_sha256`), record the run mode outside the workspace, take a monthly budget only with its currency, and rescan the workspace before a handoff.
+- `AttributionCapture` for the Next.js template, so the click id survives navigation from the landing page to the form.
+
+### Changed
+
+- A live request is sent once. A 5xx, timeout, dropped connection or unreadable response is recorded as `unknown`, never retried and never sent to another API version. A 401 refreshes the token once.
+- Partial failure is reported with submitted, succeeded and failed counts and the failing operations or rows, for `mutate` and both uploaders.
+- The audit log records the intent before every live request; if it cannot be written, nothing is sent.
+- A Data Manager upload validates every chunk before sending any, and stops at the first chunk that is not accepted, saying which rows were sent.
+- Consent: the two signals are read independently in both uploaders; a row with ad user data denied is never sent; rows without ad user data consent get a warning and the summary counts granted, denied, unspecified and dropped rows.
+- The legacy uploader sends every click id it has, requires a UTC offset on conversion times, refuses more than 2,000 rows, and reads Google's partial-failure response instead of reporting the input count.
+- The access-token cache and the query cache are tied to the credential in use; an incomplete OAuth configuration is an error instead of falling back to application-default credentials.
+- Private files (token cache, audit log, ledger, approvals, credential file) are created with mode 0600 from the first byte; directories the tool creates are 0700, and existing directories keep their mode. A group- or world-readable audit log or ledger is tightened to 0600.
+- `secret_guard.py` detects `customers/<ten digits>` resource names in strict mode, scrubs every token shape it detects on every line ending it recognises, and exempts only its own file. It now reads UTF-16 and other non-UTF-8 files instead of skipping them, scans `.cache/`, lists the symlinks and directories it skipped, and exits 5 with `INCOMPLETE` when a file or directory could not be read.
+- Phone numbers without a leading `+` become E.164 only when a country code is set and the number has exactly one valid reading, from one table of national formats shared by the upload tools and the tracking templates.
+- The tracking templates write click-id cookies only once `ad_storage` is granted, set `user_data` only once `ad_user_data` is granted, take one attribution snapshot per page and send both consent states with the lead.
+- In the tracking templates, call conversions and phone-number clicks are separate settings, both off by default.
+- `gsuite_telemetry.py` windows cover exactly the requested number of days, and the GA4 metric is `key_events_per_100_sessions`, which can no longer be read as a rate above 100%.
+- `--days N` covers exactly N dates, in the account's time zone when known.
+- The location criterion in `assets/atomic-campaign-build.example.json` uses Google's `location.geoTargetConstant` shape and `PRESENCE` for exclusions.
+- Audit wording follows what each check can know: overlapping custom and standard goals are a MEDIUM item to review, a CPC cap below top-of-page estimates is HIGH and no longer described as junk auctions, a disapproved ad no longer counts towards RSA coverage, and an empty upload-diagnostics result no longer reads as "no uploads". Campaigns are grouped by id, so two campaigns with one name are reported separately.
+- The Keyword Planner CPC-cap heuristic warning explains that Google's low and high figures are the 20th and 80th percentiles of historical top-of-page bids.
+- The rate limiter reserves its slot under a file lock and sleeps outside it.
+- The language-criterion warning names January 2027, the month Google's deprecations page gives, with the link.
+- `page_check.py`'s `form_click_ids` check requires hidden `gclid`, `gbraid` and `wbraid` inputs on every form that can submit a lead, not just one; search and login forms are skipped, and a check that depends on a `<script>` left open at the end of the page reports `unknown`.
+- `page_check.py` matches click-id inputs by exact name, case-insensitively, including nested names such as `lead[gclid]`; look-alikes such as `gclid_field` no longer count.
+- `page_check.py` ignores forms inside `<noscript>`.
+
+### Removed
+
+- The advice that resending a Data Manager upload is safe because of the transaction id. Google treats a repeated transaction id as an adjustment that can overwrite the recorded value.
+
+### Fixed
+
+- The tracking templates fire a conversion only for a 2xx response with a real lead id, and a tracking error can no longer turn a saved lead into an error shown to the visitor.
+- The lead endpoint drops malformed or oversized click ids and lists them in `dropped_fields` instead of truncating them.
+- `page_check.py` no longer counts Google tags, conversions or consent defaults found only in HTML or JavaScript comments, non-JavaScript script blocks, `<template>` (nested ones included), `<textarea>` or attribute values, and a `tel:` link inside `<template>` is not counted as a phone link. A result that depends on a JavaScript construct it cannot read reports `unknown` instead of `pass`.
+- `page_check.py` reads each page in one linear pass of its own, so a page of repeated unclosed tags or attribute quotes can no longer hang it. On Python 3.11 the standard HTML parser it used before could take minutes on such a page.
+- `page_check.py` counts inputs tied to a form by the `form` attribute, and a malformed URL in a page no longer crashes it.
+- `triad_router.py verify-gate` and `handoff` report a malformed `review-gates-manifest.json` field instead of crashing.
+- In the conversion-surface manifest, `no_untracked_exits_before_conversion: false` can no longer be overridden by the older `pre_form_calendar_leaks_removed` key.
+- In the tracking templates, a click timestamp cookie that is unreadable or dated in the future no longer stops new click ids being saved.
+- `research_vault.py lint-rsa` returns a failed result instead of raising on malformed input.
+- `gsuite_telemetry.py` uses credentials from the environment when no config file exists, and falls back to gcloud application-default credentials only when there are none.
+- A phone number with a leading `+` and a country code from the national-format table is checked against that country's format: a trunk zero after the country code, or too many or too few digits, rejects it.
+- Click ids and transaction ids must be text or whole numbers in both uploaders; any other JSON value rejects the row.
+- A TLS error, or any unexpected error after a Data Manager chunk was sent, ends the run as `unknown` (exit 7) with the sent, unknown and not-sent rows named, instead of a traceback.
+- `conversions.py status --login-account` is checked like the other account flags.
+- A response of an unexpected shape after a live `mutate` or legacy upload is recorded as `unknown` (exit 7) instead of ending in a traceback.
+- A token request that fails on the network or returns no access token ends with an `error:` line instead of a traceback.
+- A damaged rate-limit or API-version cache file is ignored and rebuilt instead of stopping every command.
+- The query cache keeps answers for different linked accounts apart.
+- The legacy uploader refuses a file in which every row was dropped, and reads only ASCII digits in conversion times and ids.
+- The checksum file written beside an operations file is private (0600).
+- In an update plan, micros amounts nested under a masked field show as amounts in the account currency.
+- `gads.py` and `conversions.py` send a request that changes something only from the checked write path, even when called from other code: any other POST must be a validate-only call or a known read, and a percent-encoded request path is refused.
+- `mutate` and the legacy uploader report `applied` only when Google's answer accounts for every operation or row; any other answer is `unknown` (exit 7). A Data Manager chunk answered without a request id is `unknown` too.
+- Email, phone, name, postal code and country fields must be text (a whole number is accepted for phone and postal code); a list or object is skipped with a row warning instead of being hashed as text, in both uploaders.
+- `secret_guard.py` also finds tokens in UTF-16 and UTF-32 files that have no byte-order mark.
+- `doctor`, the search commands and `keyword-planner` end with an `error:` line when Google's answer has an unexpected shape.
+
 ## [1.1.0] - 2026-11-30
 
 ### Added

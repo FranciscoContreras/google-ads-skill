@@ -29,6 +29,13 @@ import triad_router  # noqa: E402
 CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in (triad_router.ENV_MODELS, triad_router.ENV_BASE)}
 CLEAN_ENV.pop("CLAUDECODE", None)
 
+STATE_DIR = tempfile.TemporaryDirectory()
+STATE_ENV = {"XDG_STATE_HOME": STATE_DIR.name, "HOME": STATE_DIR.name}
+
+
+def tearDownModule() -> None:
+    STATE_DIR.cleanup()
+
 
 def fake_which(available: list[str]) -> Any:
     return lambda name, *a, **k: f"/usr/bin/{name}" if name in available else None
@@ -46,7 +53,7 @@ def version_run(available: list[str]) -> Any:
 @contextlib.contextmanager
 def installed(available: list[str], env: dict[str, str] | None = None) -> Any:
     with (
-        mock.patch.dict(os.environ, {**CLEAN_ENV, **(env or {})}, clear=True),
+        mock.patch.dict(os.environ, {**CLEAN_ENV, **STATE_ENV, **(env or {})}, clear=True),
         mock.patch.object(triad_router.shutil, "which", fake_which(available)),
         mock.patch.object(triad_router.subprocess, "run", version_run(available)),
     ):
@@ -267,7 +274,7 @@ class HandoffTests(unittest.TestCase):
                     self.assertIn(rule, text, path.name)
                 self.assertIn("mutate --apply", text)
                 self.assertIn("~/.google-ads.yaml", text)
-                self.assertIn("conversions.py upload --send", text)
+                self.assertIn(f"{triad_router.SCRIPT_DIR / 'conversions.py'}` upload --send", text)
             review = (ws / "briefs" / "research-review.md").read_text(encoding="utf-8")
             self.assertIn("reviews/research.json", review)
             self.assertIn('"approved"', review)
@@ -376,7 +383,14 @@ class HandoffTests(unittest.TestCase):
     def test_review_success_and_invalid_review(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ws = brief_ws(tmp, ["claude", "codex", "gemini"])
-            review = {"lane": "research", "author": "codex", "reviewer": "claude", "approved": True, "issues": []}
+            review = {
+                "lane": "research",
+                "author": "codex",
+                "reviewer": "claude",
+                "approved": True,
+                "issues": [],
+                "artifact_sha256": "0" * 64,
+            }
 
             def good(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
                 (ws / "reviews").mkdir(exist_ok=True)
@@ -411,9 +425,25 @@ class HandoffTests(unittest.TestCase):
             self.assertEqual(data["status"], "self_review")
 
 
+def competitor(name: str) -> dict[str, Any]:
+    return {
+        "competitor": name,
+        "longest_running_hooks": ["Same-day service"],
+        "dominant_offer": "Free quote",
+        "landing_page_weakness": "No phone number above the fold",
+        "improved_angle": "Lead with the fixed fee",
+    }
+
+
 def write_ws_artifacts(ws: Path) -> None:
     (ws / "01-research-dossier.json").write_text(
-        json.dumps({"competitor_ads_analyzed": [1, 2], "human_voc_quotes": [1, 2, 3]}), encoding="utf-8"
+        json.dumps(
+            {
+                "competitor_ads_analyzed": [competitor("a"), competitor("b")],
+                "human_voc_quotes": ["q1", "q2", "q3"],
+            }
+        ),
+        encoding="utf-8",
     )
 
 
@@ -424,6 +454,7 @@ def write_review(ws: Path, **overrides: Any) -> None:
         "reviewer": "claude",
         "approved": True,
         "issues": [],
+        "artifact_sha256": triad_router.sha256_file(ws / "01-research-dossier.json"),
         "reviewed_at": "2026-01-01T00:00:00Z",
     }
     review.update(overrides)
@@ -433,7 +464,8 @@ def write_review(ws: Path, **overrides: Any) -> None:
 
 class GateTests(unittest.TestCase):
     def gate(self, ws: Path) -> tuple[int, dict[str, Any]]:
-        rc, out, _ = call(["verify-gate", "--workspace", str(ws), "--gate", "research"])
+        with mock.patch.dict(os.environ, STATE_ENV):
+            rc, out, _ = call(["verify-gate", "--workspace", str(ws), "--gate", "research"])
         return rc, json.loads(out)
 
     def multi_ws(self, tmp: str) -> Path:

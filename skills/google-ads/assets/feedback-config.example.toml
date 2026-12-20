@@ -1,0 +1,90 @@
+# Conversion feedback loop: the mapping between your lead export and Google Ads.
+#
+# Write this once. `feedback.py setup --config <this file>` checks it, and
+# `feedback.py plan --config <this file>` uses it to work out which lead stages are new.
+#
+# Nothing is guessed. A stage with no conversion action is not sent, a value needs a
+# currency, and there is no default value, currency, country or consent unless you
+# write one here. Replace every 0000000000 before the first plan: the tool refuses it.
+
+version = 1
+
+[accounts]
+# Every config for one account shares one send history. Lead ids must therefore be unique across every export
+# feeding this account: if two CRMs can produce the same id, prefix the id column in each export.
+# The Google Ads account the conversions belong to (ten digits, dashes allowed).
+operating_account = "0000000000"
+# The manager account you sign in through, if any. Leave empty to use the operating account.
+login_account = ""
+
+[export]
+# Your CRM or spreadsheet export. Relative paths start at this file's folder.
+# A glob such as "exports/leads-*.csv" picks the newest matching file.
+path = "exports/leads.csv"
+# csv, json (one array of objects) or jsonl (one object per line).
+format = "csv"
+# "history": one row per lead per stage reached (best: every stage can be reported).
+# "snapshot": one row per lead with its current stage (only the current stage can be reported).
+shape = "history"
+
+[columns]
+# The names of YOUR columns. Leave a column empty ("") if your export does not have it.
+# Required: lead_id, stage, stage_time.
+lead_id = "Lead ID"
+stage = "Stage"
+# When the lead reached this stage, with a UTC offset, for example 2026-12-01T14:30:00+01:00.
+stage_time = "Stage changed at"
+# Click ids saved with the lead by the tracking templates, and when the click was captured.
+gclid = "gclid"
+gbraid = "gbraid"
+wbraid = "wbraid"
+click_time = "click_captured_at"
+# Contact details. They are hashed before they leave this machine and never stored by this tool.
+email = "Email"
+phone = "Phone"
+first_name = ""
+last_name = ""
+postal_code = ""
+country = ""
+# Used by stages whose value is "column".
+value = "Deal value"
+currency = "Currency"
+# The two consent signals your form recorded: GRANTED, DENIED or UNSPECIFIED.
+consent_ad_user_data = "consent_ad_user_data"
+consent_ad_personalization = "consent_ad_personalization"
+# Optional per-row event source column; otherwise defaults.event_source below is used.
+event_source = ""
+
+[defaults]
+# Country calling code for phone numbers stored without a leading +, for example "44".
+# Leave empty and those numbers are skipped with a warning.
+phone_country_code = ""
+# Consent for rows that left a consent column empty: GRANTED, DENIED or UNSPECIFIED.
+# Leave empty to apply none. Only set this if your consent banner and policy support it;
+# every plan shows how many rows it was applied to.
+consent = ""
+# Where the conversions happened: WEB, APP, IN_STORE, PHONE, MESSAGE or OTHER.
+event_source = "WEB"
+
+# One table per stage you want Google to learn from. The name after "stages." is the
+# stage key: it becomes part of the transaction id (lead id:stage key), so do not rename
+# it once conversions have been sent. "match" lists your CRM's value(s) for the stage.
+#
+# value = "none"    send no value (Google uses the conversion action's own setting)
+# value = "column"  take the value and currency from the columns above
+# value = 250       a fixed amount; then currency is required, for example currency = "EUR"
+
+[stages.qualified]
+match = ["Qualified"]
+conversion_action_id = "0000000000"
+value = "none"
+
+[stages.won]
+match = ["Closed won", "Won"]
+conversion_action_id = "0000000000"
+value = "column"
+
+# takes_over = ["old_key"] in a stage table lets that stage claim the labels of a stage key you removed.
+# Every lead at those labels is then sent again under the new key, so point the new stage at a new conversion
+# action: that is a new conversion series, and the old action keeps what it already has. The tool refuses a
+# take-over that would send to an action the old key already sent to, and the plan shows how many leads it resends.

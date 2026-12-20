@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -188,6 +189,656 @@ class SsrfGuardTests(unittest.TestCase):
             code = page_check.main(["http://127.0.0.1/"])
         self.assertEqual(code, 2)
         self.assertIs(json.loads(buf.getvalue())["untrusted"], True)
+
+
+GOOD_HTML = (FIXTURES / "page_good.html").read_text(encoding="utf-8")
+
+
+def run_main_with_responses(url: str, responses: list[tuple[int, dict[str, str], bytes, bool]]) -> tuple[int, dict]:
+    buf = io.StringIO()
+    with (
+        mock.patch.object(page_check, "resolve_host", return_value=["93.184.216.34"]),
+        mock.patch.object(page_check, "_request", side_effect=responses),
+        contextlib.redirect_stdout(buf),
+    ):
+        code = page_check.main([url])
+    return code, json.loads(buf.getvalue())
+
+
+def check_by_id(result: dict, cid: str) -> dict:
+    return next(c for c in result["checks"] if c["id"] == cid)
+
+
+class HttpStatusTests(unittest.TestCase):
+    BODY = GOOD_HTML.encode("utf-8")
+
+    def test_error_statuses_fail_and_exit_1(self) -> None:
+        for status in (404, 500):
+            with self.subTest(status=status):
+                code, out = run_main_with_responses("http://public.example/", [(status, {}, self.BODY, False)])
+                self.assertEqual(code, 1)
+                self.assertEqual(out["checks"][0]["id"], "http_status")
+                self.assertEqual(out["checks"][0]["status"], "fail")
+                self.assertNotIn("evidence", out["checks"][0])
+                others = {c["id"]: c["status"] for c in out["checks"][1:]}
+                self.assertNotIn("fail", others.values())
+
+    def test_ok_status_passes_and_exits_0(self) -> None:
+        code, out = run_main_with_responses("http://public.example/", [(200, {}, self.BODY, False)])
+        self.assertEqual(code, 0)
+        self.assertEqual(out["checks"][0]["status"], "pass")
+        self.assertEqual(out["checks"][0]["detail"], "The page answered HTTP 200.")
+
+    def test_error_after_redirect_names_the_chain(self) -> None:
+        responses = [(301, {"location": "/gone"}, b"", False), (404, {}, self.BODY, False)]
+        code, out = run_main_with_responses("http://public.example/start", responses)
+        self.assertEqual(code, 1)
+        first = out["checks"][0]
+        self.assertEqual(first["status"], "fail")
+        self.assertIn("after 1 redirect(s)", first["detail"])
+        self.assertEqual(first["evidence"], ["301 http://public.example/start", "final 404 http://public.example/gone"])
+
+    def test_one_redirect_warns_with_exact_chain(self) -> None:
+        responses = [(301, {"location": "/landing"}, b"", False), (200, {}, self.BODY, False)]
+        code, out = run_main_with_responses("http://public.example/start", responses)
+        self.assertEqual(code, 0)
+        first = out["checks"][0]
+        self.assertEqual(first["status"], "warn")
+        self.assertEqual(
+            first["evidence"], ["301 http://public.example/start", "final 200 http://public.example/landing"]
+        )
+        self.assertEqual(out["fetch"]["redirect_statuses"], [301])
+
+    def test_two_hops_record_statuses(self) -> None:
+        responses = [
+            (302, {"location": "/b"}, b"", False),
+            (307, {"location": "/c"}, b"", False),
+            (200, {}, self.BODY, False),
+        ]
+        code, out = run_main_with_responses("http://public.example/a", responses)
+        self.assertEqual(code, 0)
+        self.assertEqual(out["fetch"]["redirect_statuses"], [302, 307])
+        self.assertEqual(len(out["fetch"]["redirects"]), 2)
+        first = out["checks"][0]
+        self.assertEqual(first["status"], "warn")
+        self.assertIn("after 2 redirect(s)", first["detail"])
+        self.assertEqual(len(first["evidence"]), 3)
+
+    def test_redirect_without_location_warns(self) -> None:
+        code, out = run_main_with_responses("http://public.example/", [(302, {}, self.BODY, False)])
+        self.assertEqual(code, 0)
+        first = out["checks"][0]
+        self.assertEqual(first["status"], "warn")
+        self.assertEqual(first["detail"], "The page answered HTTP 302 without a Location header.")
+        self.assertEqual(first["evidence"], ["final 302 http://public.example/"])
+
+    def test_missing_status_is_unknown(self) -> None:
+        meta = {"final_url": "http://public.example/", "status": None, "redirects": [], "redirect_statuses": []}
+        result = page_check.analyse(GOOD_HTML, "test", None, meta)
+        self.assertEqual(result["checks"][0]["status"], "unknown")
+
+    def test_html_file_is_not_applicable(self) -> None:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = page_check.main(["--html-file", str(FIXTURES / "page_good.html")])
+        out = json.loads(buf.getvalue())
+        self.assertEqual(code, 0)
+        self.assertEqual(out["checks"][0]["id"], "http_status")
+        self.assertEqual(out["checks"][0]["status"], "not_applicable")
+        self.assertEqual(out["summary"]["not_applicable"], 1)
+        self.assertEqual(list(out["summary"]), ["pass", "warn", "fail", "unknown", "not_applicable"])
+
+
+class NoTracebackTests(unittest.TestCase):
+    MALFORMED = (
+        '<script src="https://[::1">',
+        '<script src="http://a:99999/x"></script>',
+        "<form><input name=gclid type=hidden",
+        "<!-- never closed",
+        "\x00<script>",
+        "<script>",
+        "<<<>>>",
+        "",
+    )
+
+    def test_analyse_never_raises(self) -> None:
+        for html in (*self.MALFORMED, (FIXTURES / "page_malformed.html").read_text(encoding="utf-8")):
+            with self.subTest(html=html[:40]):
+                result = page_check.analyse(html, "test", "example.com")
+                self.assertEqual(result["checks"][0]["id"], "http_status")
+
+    def test_malformed_urls_exit_2_with_json_error(self) -> None:
+        for url in ("http://[::1", "http://example.com:99999/"):
+            with self.subTest(url=url):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    code = page_check.main([url])
+                self.assertEqual(code, 2)
+                out = json.loads(buf.getvalue())
+                self.assertIs(out["untrusted"], True)
+                self.assertIs(out["ok"], False)
+                self.assertTrue(out["error"])
+
+
+class CommentTests(unittest.TestCase):
+    def test_comment_only_tag_fails_google_tag(self) -> None:
+        html = (FIXTURES / "page_comment_only_tag.html").read_text(encoding="utf-8")
+        self.assertEqual(statuses(html)["google_tag"], "fail")
+        uncommented = html.replace("<!--", "").replace("-->", "")
+        self.assertEqual(statuses(uncommented)["google_tag"], "pass")
+
+    def test_legacy_script_comment_body_is_still_scanned(self) -> None:
+        html = "<script><!-- gtag('config','AW-123456789'); //--></script>"
+        info = page_check.analyse_html(html)
+        self.assertEqual(info["aw_ids"], ["AW-123456789"])
+        self.assertEqual(statuses(html)["google_tag"], "pass")
+
+    def test_unclosed_comment_runs_to_the_end(self) -> None:
+        html = "<p>hi</p><!-- <script>gtag('config','AW-123456789');</script>"
+        self.assertEqual(statuses(html)["google_tag"], "fail")
+
+    def test_offsets_survive_a_comment_between_default_and_loader(self) -> None:
+        loader = ConsentOrderTests.LOADER
+        default = ConsentOrderTests.DEFAULT
+        after = loader + "<!-- a long comment " + "x" * 300 + " -->" + default
+        before = default + "<!-- a long comment " + "x" * 300 + " -->" + loader
+        self.assertEqual(statuses(after)["consent_default"], "fail")
+        self.assertEqual(statuses(before)["consent_default"], "pass")
+
+
+class FormClickIdTests(unittest.TestCase):
+    CAPTURE = "<script>const p=new URLSearchParams(location.search);document.cookie='gclid='+p.get('gclid');</script>"
+    FULL = (
+        '<form action="/a"><input type="hidden" name="gclid"><input type="hidden" name="gbraid">'
+        '<input type="hidden" name="wbraid"></form>'
+    )
+    EMPTY = '<form action="/b"><input type="email" name="email"></form>'
+
+    def form_check(self, html: str) -> dict:
+        return check_by_id(page_check.analyse(html, "test", None), "form_click_ids")
+
+    def test_partial_fixture_warns_per_form(self) -> None:
+        html = (FIXTURES / "page_partial_click_ids.html").read_text(encoding="utf-8")
+        got = self.form_check(html)
+        self.assertEqual(got["status"], "warn")
+        self.assertEqual(
+            got["detail"], "form #1 (/one) lacks gbraid, wbraid; form #2 (/two) lacks gclid, gbraid, wbraid"
+        )
+
+    def test_one_complete_form_with_script_passes(self) -> None:
+        got = self.form_check(self.CAPTURE + self.FULL)
+        self.assertEqual(got["status"], "pass")
+        self.assertEqual(
+            got["detail"],
+            "All 1 form(s) carry hidden gclid, gbraid and wbraid inputs and a capture script is present.",
+        )
+
+    def test_one_complete_one_empty_warns_naming_form_2(self) -> None:
+        got = self.form_check(self.CAPTURE + self.FULL + self.EMPTY)
+        self.assertEqual(got["status"], "warn")
+        self.assertEqual(got["detail"], "form #2 (/b) lacks gclid, gbraid, wbraid")
+
+    def test_complete_forms_without_script_warn_with_existing_text(self) -> None:
+        got = self.form_check(self.FULL)
+        self.assertEqual(got["status"], "warn")
+        self.assertEqual(got["detail"], "Hidden click-id inputs exist without a capture script that fills them.")
+
+    def test_partial_without_script_names_missing_and_script(self) -> None:
+        got = self.form_check('<form><input type="hidden" name="gclid"></form>')
+        self.assertEqual(got["status"], "warn")
+        self.assertEqual(got["detail"], "form #1 (no action) lacks gbraid, wbraid; no capture script fills them")
+
+    def test_no_hidden_ids_and_no_script_fails(self) -> None:
+        self.assertEqual(self.form_check(self.EMPTY)["status"], "fail")
+
+    def test_no_form_is_unknown(self) -> None:
+        self.assertEqual(self.form_check("<p>x</p>")["status"], "unknown")
+
+    def test_nested_form_tag_is_ignored_and_inputs_stay_with_the_outer_form(self) -> None:
+        html = (
+            '<form action="/outer"><input type="hidden" name="gclid"><form action="/inner">'
+            '<input type="hidden" name="gbraid"><input type="hidden" name="wbraid"></form></form>'
+        )
+        info = page_check.analyse_html(html)
+        self.assertEqual(len(info["forms"]), 1)
+        self.assertEqual(info["forms"][0]["action"], "/outer")
+        self.assertEqual(self.form_check(self.CAPTURE + html)["status"], "pass")
+
+    def test_duplicate_attributes_are_first_wins(self) -> None:
+        html = (
+            "<form action='/a' action='/b'><input type=hidden type=text name=gclid name=other>"
+            "<input type=hidden name=gbraid><input type=hidden name=wbraid></form>"
+        )
+        info = page_check.analyse_html(html)
+        self.assertEqual(info["forms"][0]["action"], "/a")
+        self.assertEqual(info["forms"][0]["inputs"][0], {"name": "gclid", "type": "hidden"})
+        self.assertEqual(page_check.parse_attrs('src="a" SRC="b" type=x'), {"src": "a", "type": "x"})
+
+    def test_search_and_login_forms_are_not_lead_forms(self) -> None:
+        search_role = '<form action="/s" role="search"><input name="q"></form>'
+        search_input = '<form action="/find"><input type="search" name="q"></form>'
+        login = '<form action="/login"><input name="user"><input type="password" name="pw"></form>'
+        got = self.form_check(self.CAPTURE + self.FULL + search_role + search_input + login)
+        self.assertEqual(got["status"], "pass")
+        self.assertIn(
+            'present. Skipped 2 search form(s) (role="search" or an input of type="search") and 1 form(s) with a '
+            "password field; a signup form among them needs the click-id inputs too.",
+            got["detail"],
+        )
+
+    def test_a_newsletter_form_still_counts_as_a_lead_form(self) -> None:
+        newsletter = '<form action="/news" method="post"><input type="email" name="email"></form>'
+        got = self.form_check(self.CAPTURE + self.FULL + newsletter)
+        self.assertEqual(got["status"], "warn")
+        self.assertEqual(got["detail"], "form #2 (/news) lacks gclid, gbraid, wbraid")
+        self.assertIn("every form that can submit a lead", got["fix"])
+
+    def test_an_input_hidden_by_attribute_still_carries_the_id(self) -> None:
+        html = (
+            "<form><input hidden name=gclid><input type=hidden name=gbraid><input type=hidden name=wbraid>"
+            "<input type=checkbox name=gclid_ok></form>"
+        )
+        self.assertEqual(self.form_check(self.CAPTURE + html)["status"], "pass")
+        wrong_type = (
+            "<form><input type=checkbox name=gclid><input type=hidden name=gbraid>"
+            "<input type=hidden name=wbraid></form>"
+        )
+        self.assertEqual(self.form_check(self.CAPTURE + wrong_type)["detail"], "form #1 (no action) lacks gclid")
+
+    def test_nested_parameter_names_carry_the_click_id(self) -> None:
+        html = (
+            "<form action='/n'><input type=hidden name='lead[gclid]'><input type=hidden name='data[lead][GBRAID]'>"
+            "<input type=hidden name=wbraid></form>"
+        )
+        self.assertEqual(self.form_check(self.CAPTURE + html)["status"], "pass")
+        lookalikes = (
+            "<form action='/l'><input type=hidden name='gclid_field'><input type=hidden name='lead[gclid]x'>"
+            "<input type=hidden name='lead[gbraid_id]'><input type=hidden name='wbraid[]'></form>"
+        )
+        self.assertEqual(
+            self.form_check(self.CAPTURE + lookalikes)["detail"], "form #1 (/l) lacks gclid, gbraid, wbraid"
+        )
+
+    def test_inputs_tied_by_the_form_attribute_belong_to_that_form(self) -> None:
+        lead = (
+            '<input type="hidden" name="gclid" form="lead"><form id="lead" action="/a">'
+            '<input type="hidden" name="gbraid"></form><input type="hidden" name="wbraid" form="lead">'
+        )
+        other = '<form id="other" action="/o"><input type="hidden" name="gclid" form="nowhere"></form>'
+        info = page_check.analyse_html(lead + other)
+        self.assertEqual(sorted(i["name"] for i in info["forms"][0]["inputs"]), ["gbraid", "gclid", "wbraid"])
+        self.assertEqual(info["forms"][1]["inputs"], [])
+        self.assertEqual(self.form_check(self.CAPTURE + lead)["status"], "pass")
+
+    def test_a_form_with_a_click_id_input_is_never_skipped(self) -> None:
+        signup = (
+            '<form action="/signup"><input type="hidden" name="gclid"><input type="email" name="email">'
+            '<input type="password" name="pw"></form>'
+        )
+        got = self.form_check(self.CAPTURE + self.FULL + signup)
+        self.assertEqual(got["status"], "warn")
+        self.assertEqual(got["detail"], "form #2 (/signup) lacks gbraid, wbraid")
+        search_lead = '<form action="/q" role="search">' + self.FULL[len('<form action="/a">') :]
+        self.assertEqual(self.form_check(self.CAPTURE + search_lead)["status"], "pass")
+        self.assertNotIn("Skipped", self.form_check(self.CAPTURE + search_lead)["detail"])
+
+    def test_skipped_forms_are_counted_by_kind_with_a_signup_note(self) -> None:
+        search = '<form action="/s" role="search"><input name="q"></form>'
+        login = '<form action="/login"><input name="user"><input type="password" name="pw"></form>'
+        got = self.form_check(self.CAPTURE + self.EMPTY + search + login)
+        self.assertEqual(got["status"], "warn")
+        self.assertEqual(
+            got["detail"],
+            'form #1 (/b) lacks gclid, gbraid, wbraid. Skipped 1 search form(s) (role="search" or an input of '
+            'type="search") and 1 form(s) with a password field; a signup form among them needs the click-id '
+            "inputs too.",
+        )
+
+    def test_a_form_only_inside_noscript_is_named_in_the_detail(self) -> None:
+        got = self.form_check(self.CAPTURE + "<noscript><form action='/ns'><input name=x></form></noscript>")
+        self.assertEqual(got["status"], "unknown")
+        self.assertIn("inside <noscript>", got["detail"])
+
+    def test_only_search_forms_is_unknown(self) -> None:
+        got = self.form_check(self.CAPTURE + '<form role="search"><input name="q"></form>')
+        self.assertEqual(got["status"], "unknown")
+
+    def test_forms_inside_noscript_are_not_rendered(self) -> None:
+        html = self.CAPTURE + "<noscript><form action='/ns'><input name=x></form></noscript>" + self.FULL
+        info = page_check.analyse_html(html)
+        self.assertEqual([f["action"] for f in info["forms"]], ["/a"])
+        self.assertEqual(self.form_check(html)["status"], "pass")
+
+
+class UnclosedScriptTests(unittest.TestCase):
+    CONSENT = (
+        "<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}"
+        "gtag('consent','default',{ad_storage:'denied',analytics_storage:'denied',"
+        "ad_user_data:'denied',ad_personalization:'denied'});</script>"
+    )
+    LOADER = '<script async src="https://www.googletagmanager.com/gtag/js?id=G-ABCDEF1234"></script>'
+
+    def test_a_script_cut_off_at_end_of_file_makes_its_checks_unknown(self) -> None:
+        html = self.CONSENT + self.LOADER + "<script>gtag('config','AW-1234567890');"
+        got = check_by_id(page_check.analyse(html, "test", None), "ads_conversion_id")
+        self.assertEqual(got["status"], "unknown")
+        self.assertIn("no closing </script>", got["detail"])
+
+    def test_closed_scripts_before_the_cut_still_count(self) -> None:
+        got = statuses(
+            self.CONSENT + self.LOADER + "<script>gtag('config','AW-1234567890');</script><script>var a = 1;"
+        )
+        self.assertEqual(got["ads_conversion_id"], "pass")
+        self.assertEqual(got["google_tag"], "pass")
+
+    def test_unclosed_loader_at_end_of_file_is_unknown(self) -> None:
+        got = statuses(self.CONSENT + '<script async src="https://www.googletagmanager.com/gtag/js?id=G-ABCDEF1234">')
+        self.assertEqual(got["google_tag"], "unknown")
+
+
+class ExecutableScriptTests(unittest.TestCase):
+    LOADER = '<script async src="https://www.googletagmanager.com/gtag/js?id=G-ABCDEF1234"></script>'
+    CALLS = (
+        "gtag('config','G-ABCDEF1234'); gtag('config','AW-1234567890');\n"
+        "gtag('event','conversion',{send_to:'AW-1234567890/LBL',transaction_id:1});"
+    )
+
+    def assert_not_counted(self, html: str) -> None:
+        got = statuses(html)
+        for key in ("google_tag", "ads_conversion_id", "conversion_events"):
+            self.assertNotEqual(got[key], "pass", key)
+        info = page_check.analyse_html(html)
+        self.assertEqual(info["all_ids"], [])
+        self.assertEqual(info["loaders"], [])
+        self.assertEqual(info["conversions"], [])
+
+    def test_line_comments_do_not_count(self) -> None:
+        html = "<script>\n// " + self.CALLS.replace("\n", "\n// ") + "\n</script>"
+        self.assert_not_counted(html)
+        self.assertEqual(statuses(html)["google_tag"], "fail")
+        self.assertEqual(statuses(html)["ads_conversion_id"], "fail")
+
+    def test_block_comments_do_not_count(self) -> None:
+        self.assert_not_counted("<script>/* " + self.CALLS + " */</script>")
+
+    def test_consent_default_in_a_comment_does_not_count(self) -> None:
+        default = (
+            "gtag('consent','default',{ad_storage:'denied',analytics_storage:'denied',"
+            "ad_user_data:'denied',ad_personalization:'denied'});"
+        )
+        html = "<script>// " + default + "</script>" + self.LOADER
+        self.assertEqual(statuses(html)["consent_default"], "fail")
+        self.assertEqual(page_check.analyse_html(html)["consent_defaults"], [])
+
+    def test_phone_conversion_number_in_a_comment_does_not_count(self) -> None:
+        html = "<script>/* gtag('config','AW-1','phone_conversion_number':'+1 555 010 0000'); */</script>"
+        self.assertEqual(page_check.analyse_html(html)["phone_numbers"], [])
+
+    def test_non_executable_containers_do_not_count(self) -> None:
+        cases = {
+            "ld+json": '<script type="application/ld+json">{"id":"AW-1234567890"}</script>',
+            "plain": "<script type=\"text/plain\">gtag('config','AW-1234567890')</script>",
+            "template": "<template><script>gtag('config','AW-1234567890')</script></template>",
+            "textarea": "<textarea><script>gtag('config','AW-1234567890')</script></textarea>",
+            "upper": "<TEMPLATE><SCRIPT>gtag('config','AW-1234567890')</SCRIPT></TEMPLATE>",
+            "unclosed template": "<template><script>gtag('config','AW-1234567890')</script>",
+            "unclosed textarea": "<p>x</p><textarea name=a><script>gtag('config','AW-1234567890')</script>",
+            "importmap": '<script type="importmap">{"AW-1234567890":"x"}</script>',
+        }
+        for name, html in cases.items():
+            with self.subTest(name):
+                self.assert_not_counted(html)
+
+    def test_non_js_typed_src_is_not_a_loader(self) -> None:
+        html = '<script type="text/plain" src="https://www.googletagmanager.com/gtag/js?id=G-ABCDEF1234"></script>'
+        info = page_check.analyse_html(html)
+        self.assertEqual(info["loaders"], [])
+        self.assertEqual(info["all_ids"], [])
+        self.assertEqual(info["third_party_hosts"], [])
+        got = statuses(html)
+        self.assertEqual(got["google_tag"], "fail")
+        self.assertEqual(got["first_party_tag"], "unknown")
+
+    def test_inline_gtm_in_a_comment_is_not_a_loader(self) -> None:
+        html = "<script>// s.src='https://www.googletagmanager.com/gtm.js?id=GTM-ABCD12';</script>"
+        self.assertEqual(page_check.analyse_html(html)["loaders"], [])
+
+    def test_capture_script_in_a_comment_does_not_count(self) -> None:
+        html = "<script>// var p=new URLSearchParams(location.search); p.get('gclid');</script>"
+        self.assertFalse(page_check.analyse_html(html)["capture_script"])
+
+    def test_real_loader_with_url_string_and_trailing_comment_counts(self) -> None:
+        html = (
+            self.LOADER
+            + "<script>var u = 'https://x.example/a'; // trailing comment\ngtag('config','AW-1234567890');</script>"
+        )
+        got = statuses(html)
+        self.assertEqual(got["google_tag"], "pass")
+        self.assertEqual(got["ads_conversion_id"], "pass")
+
+    def test_module_and_parameterised_types_count(self) -> None:
+        for kind in ("module", "text/javascript; charset=utf-8", " Text/JavaScript ", "", "application/x-javascript"):
+            with self.subTest(kind):
+                html = f"<script type=\"{kind}\">gtag('config','AW-1234567890');</script>"
+                self.assertEqual(page_check.analyse_html(html)["aw_ids"], ["AW-1234567890"])
+
+    def test_regex_literal_with_slashes_does_not_open_a_comment(self) -> None:
+        html = "<script>var r = /\\/\\/[a-z]+/g; gtag('config','AW-1234567890');</script>"
+        self.assertEqual(page_check.analyse_html(html)["aw_ids"], ["AW-1234567890"])
+
+    def test_regex_class_holding_a_slash(self) -> None:
+        html = "<script>var r = /[/]\\//g; gtag('config','AW-1234567890');</script>"
+        self.assertEqual(page_check.analyse_html(html)["aw_ids"], ["AW-1234567890"])
+
+    def test_division_does_not_open_a_regex(self) -> None:
+        html = "<script>a = b / c; gtag('config','AW-1234567890'); d = e / f;</script>"
+        self.assertEqual(page_check.analyse_html(html)["aw_ids"], ["AW-1234567890"])
+
+    def test_template_literal_with_slashes_then_real_call_counts(self) -> None:
+        html = "<script>var s = `${'//'}`; gtag('config','AW-1234567890');</script>"
+        self.assertEqual(page_check.analyse_html(html)["aw_ids"], ["AW-1234567890"])
+
+    def test_comment_after_a_regex_is_still_stripped(self) -> None:
+        html = "<script>var r = /a/g; // gtag('config','AW-1234567890');\n</script>"
+        self.assertEqual(page_check.analyse_html(html)["aw_ids"], [])
+
+    def test_shipped_html_comment_in_script_still_scanned(self) -> None:
+        html = "<script><!-- gtag('config','AW-1234567890'); //--></script>"
+        self.assertEqual(page_check.analyse_html(html)["aw_ids"], ["AW-1234567890"])
+
+    def test_strip_js_comments_blanks_comments_keeping_layout(self) -> None:
+        source = "a = 1; // one\nb = 2; /* two\nthree */ c = 3;\n"
+        got = page_check.strip_js_comments(source)
+        self.assertEqual(len(got), len(source))
+        self.assertEqual(got.count("\n"), source.count("\n"))
+        self.assertEqual(got, "a = 1;       \nb = 2;       \n         c = 3;\n")
+
+    def test_strip_js_comments_leaves_strings_alone(self) -> None:
+        for source in (
+            "var u = 'https://www.googletagmanager.com/gtag/js?id=G-X';",
+            'var u = "a /* b */ c // d";',
+            "var u = 'it\\'s // fine';",
+            "var u = `a // ${ '/*' + `//${1}` } b`;",
+            "var r = /\\/\\/[a-z/]+/g;",
+        ):
+            with self.subTest(source):
+                self.assertEqual(page_check.strip_js_comments(source), source)
+
+    def test_strip_js_comments_is_total(self) -> None:
+        for source in (
+            "",
+            "/* never closed",
+            "// never ended",
+            "'never closed // x",
+            '"never closed /* x',
+            "`never closed ${ x",
+            "`a ${ `b ${ c",
+            "/never closed [",
+            "}}}{{{",
+            "`${" * 500,
+            "\\",
+            "a = /",
+        ):
+            with self.subTest(source[:20]):
+                got = page_check.strip_js_comments(source)
+                self.assertIsInstance(got, str)
+                self.assertEqual(len(got), len(source))
+
+    def test_strip_js_comments_unterminated_block_runs_to_the_end(self) -> None:
+        self.assertEqual(page_check.strip_js_comments("a /* b\nc"), "a     \n ")
+
+
+class ScanAndLexTests(unittest.TestCase):
+    CALL = "gtag('config','AW-1234567890');"
+    LOADER = '<script async src="https://www.googletagmanager.com/gtag/js?id=G-ABCDEF1234"></script>'
+
+    def assert_not_pass(self, html: str) -> None:
+        got = statuses(html)
+        self.assertNotEqual(got["google_tag"], "pass", html)
+        self.assertNotEqual(got["ads_conversion_id"], "pass", html)
+
+    def assert_counted(self, html: str) -> None:
+        self.assertEqual(page_check.analyse_html(html)["aw_ids"], ["AW-1234567890"], html)
+
+    def assert_not_counted(self, html: str) -> None:
+        self.assertEqual(page_check.analyse_html(html)["aw_ids"], [], html)
+
+    def test_slash_misread_cases_do_not_pass(self) -> None:
+        cases = (
+            "<script>var a = i++ / 2; // " + self.CALL + "</script>",
+            "<script>o.return / 2; // " + self.CALL + "</script>",
+            "<script>if (x) /'/.test(s);\n// " + self.CALL + "</script>",
+            '<div title="<script>' + self.CALL + '</script>">x</div>',
+            "<template><template></template><script>" + self.CALL + "</script></template>",
+        )
+        for html in cases:
+            with self.subTest(html[:40]):
+                self.assert_not_pass(html)
+
+    def test_contextual_word_before_slash_is_unknown(self) -> None:
+        got = statuses("<script>var of = 1; of / 2; // " + self.CALL + "</script>")
+        self.assertEqual(got["google_tag"], "unknown")
+        self.assertEqual(got["ads_conversion_id"], "unknown")
+
+    def test_slash_after_brace_is_unknown(self) -> None:
+        html = "<script>function f(){} / 2; // " + self.CALL + "</script>"
+        self.assertEqual(statuses(html)["google_tag"], "unknown")
+        detail = next(c["detail"] for c in page_check.analyse(html, "t", None)["checks"] if c["id"] == "google_tag")
+        self.assertTrue(detail.startswith("Depends on script text the checker cannot read"))
+
+    def test_ambiguity_after_the_evidence_keeps_the_result(self) -> None:
+        html = self.LOADER + "<script>" + self.CALL + " function f(){} / 2;</script>"
+        got = statuses(html)
+        self.assertEqual(got["google_tag"], "pass")
+        self.assertEqual(got["ads_conversion_id"], "pass")
+
+    def test_slash_guards_still_count(self) -> None:
+        cases = (
+            "<script>(a) / b / c; " + self.CALL + "</script>",
+            "<script>a[1] / 2; " + self.CALL + "</script>",
+            "<script>while (x) /re/.test(s); " + self.CALL + "</script>",
+            "<script>if (x) /'/.test(s); " + self.CALL + "</script>",
+            "<script>x = a / 2 // c\n" + self.CALL + "</script>",
+        )
+        for html in cases:
+            with self.subTest(html[:40]):
+                self.assert_counted(html)
+
+    def test_nested_templates(self) -> None:
+        call = "<script>" + self.CALL + "</script>"
+        cases = (
+            "<template><template></template>" + call + "</template>",
+            "<template><template><template></template></template>" + call + "</template>",
+            "<template><script>var s='</template>';</script>" + call + "</template>",
+        )
+        for html in cases:
+            with self.subTest(html[:50]):
+                self.assert_not_counted(html)
+        self.assert_counted("<template><template></template></template>" + call)
+        self.assert_counted("<template><script>var s='</template>';</script></template>" + call)
+
+    def test_script_text_inside_attribute_values_does_not_count(self) -> None:
+        call = "<script>" + self.CALL + "</script>"
+        self.assert_not_counted('<div title="' + call + '">x</div>')
+        self.assert_not_counted("<div title='" + call + "'>x</div>")
+        self.assert_counted('<a href="x>y">z</a>' + call)
+
+    def test_hostile_inputs_scan_in_linear_time(self) -> None:
+        for name, html in (
+            ("script", "<script>" * 200_000),
+            ("template", "<template>" * 200_000),
+            ("comment", "<!--" * 200_000),
+            ("attribute", "<div title='" * 200_000),
+            ("textarea", "<textarea>" * 200_000),
+            ("double-quoted attribute", '<div title="' * 200_000),
+            ("unclosed start tag", "<a" * 200_000),
+            ("unclosed end tag", "</a" * 200_000),
+            ("bogus declaration", "<!" * 200_000),
+            ("attribute without value", "<a b " * 200_000),
+            ("character references", "&#" * 200_000 + "&amp" * 200_000),
+            ("unclosed regex class", "<script>" + "=/[" * 200_000 + "</script>"),
+            ("unclosed regex", "<script>" + "=/\\" * 200_000 + "</script>"),
+        ):
+            with self.subTest(name):
+                start = time.monotonic()
+                page_check.analyse_html(html)
+                self.assertLess(time.monotonic() - start, 5.0)
+
+    def test_markup_is_not_read_with_the_stdlib_parser(self) -> None:
+        source = Path(page_check.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("html.parser", source)
+
+    def test_forms_links_and_text_come_from_the_linear_scan(self) -> None:
+        info = page_check.analyse_html(
+            "<FORM action='/a&amp;b'><input name=GCLID type=HIDDEN><textarea name=msg></textarea></form>"
+            "<input name=outside><a href='TEL:+15550100100'>Call</a><p>Fish &amp; chips</p>"
+            "<template><form action='/hidden'></form></template><!-- <a href='tel:+1999'> -->"
+        )
+        self.assertEqual(
+            info["forms"],
+            [
+                {
+                    "action": "/a&b",
+                    "role": "",
+                    "inputs": [{"name": "gclid", "type": "hidden"}, {"name": "msg", "type": "text"}],
+                }
+            ],
+        )
+        self.assertEqual(info["tel_links"], ["TEL:+15550100100"])
+
+    def test_scan_html_keeps_layout_and_script_offsets(self) -> None:
+        html = "<p>a</p>\n<!-- c\n --><template>x\ny</template><textarea>t\nu</textarea><script src=a>b</script>"
+        cleaned, scripts = page_check.scan_html(html)
+        self.assertEqual(len(cleaned), len(html))
+        self.assertEqual(cleaned.count("\n"), html.count("\n"))
+        self.assertIn("<textarea>", cleaned)
+        self.assertNotIn("<template>", cleaned)
+        self.assertEqual(len(scripts), 1)
+        self.assertTrue(html[scripts[0]["offset"] :].startswith("<script"))
+        self.assertEqual(scripts[0]["raw_body"], "b")
+        self.assertEqual(scripts[0]["src"], "a")
+
+    def test_scan_html_unclosed_script_swallows_the_rest(self) -> None:
+        _, scripts = page_check.scan_html("<script>" * 50)
+        self.assertEqual(len(scripts), 1)
+
+    def test_lex_js_reports_the_first_ambiguous_slash(self) -> None:
+        for source in ("function f(){} / 2;", "var of = 1; of / 2;"):
+            with self.subTest(source):
+                stripped, offset = page_check.lex_js(source)
+                self.assertEqual(offset, source.index("/"))
+                self.assertEqual(len(stripped), len(source))
+        for source in ("a / b", "i++ / 2", "o.return / 2"):
+            with self.subTest(source):
+                self.assertIsNone(page_check.lex_js(source)[1])
+
+    def test_lex_js_regex_reading_differs_at_the_offset(self) -> None:
+        source = "function f(){} / 2; // c\n"
+        division, offset = page_check.lex_js(source)
+        regex, _ = page_check.lex_js(source, regex_at=offset)
+        self.assertNotEqual(division, regex)
+        self.assertEqual(len(regex), len(source))
+        self.assertEqual(page_check.strip_js_comments(source), division)
 
 
 class TemplateAndVaultTests(unittest.TestCase):

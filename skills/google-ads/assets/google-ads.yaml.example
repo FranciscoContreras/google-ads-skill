@@ -10,8 +10,17 @@
 # client_secret: YOUR_OAUTH_CLIENT_SECRET_HERE
 # refresh_token: written by `gads.py auth`
 
-# Only when you reach accounts through a manager account (10 digits, no dashes):
+# Only when you reach accounts through a manager account (10 digits, or 123-456-7890 form):
 # login_customer_id: 0000000000
+
+# Optional locale. Nothing defaults to a country or language; set these once for
+# the market you work in. A flag or the matching GOOGLE_ADS_* variable overrides them.
+# Calling code used for phone numbers written without a leading + (44 for the UK):
+# phone_country_code: 44
+# Keyword Planner location, comma-separated geoTargetConstant ids (2826 is the UK):
+# default_geo: 2826
+# Keyword Planner language, one languageConstant id (1000 is English):
+# default_language: 1000
 
 # Optional: pin the API version instead of auto-detecting it.
 # api_version: v26

@@ -25,12 +25,12 @@ This searches public Reddit and Hacker News threads for how buyers describe the 
 ```bash
 python3 scripts/gads.py keyword-planner 1234567890 --mode metrics \
   --keywords "commercial hvac repair,rooftop unit repair,commercial ac repair" \
-  --geo 2840
+  --geo 2840 --language 1000
 ```
 
-`--geo` takes a geo target constant ID (2840 is the United States; find city IDs in Google's [geo targets list](https://developers.google.com/google-ads/api/data/geotargets)). You get monthly volume and the low and high top-of-page bid for each keyword.
+`--geo` takes one or more geo target constant IDs and `--language` one language constant ID; the tool has no default for either, because the right market is your decision. Here 2840 is the United States and 1000 is English. Find other IDs in Google's [geo targets list](https://developers.google.com/google-ads/api/data/geotargets) and [language codes](https://developers.google.com/google-ads/api/data/codes-formats#languages), or set `default_geo` and `default_language` in `~/.google-ads.yaml` once. You get monthly volume and the low and high top-of-page bid for each keyword, in the account's currency (the output names it).
 
-Size the budget from the numbers: expected daily clicks times the top-of-page CPC, checked against what a lead is worth to you. Then see what you already win for free:
+Size the budget from the numbers: expected daily clicks times the top-of-page CPC, checked against what a lead is worth to you. Then see which queries you already rank strongly for organically:
 
 ```bash
 python3 scripts/gsuite_telemetry.py gsc-organic-moat --site sc-domain:example.com
@@ -57,13 +57,13 @@ python3 scripts/research_vault.py lint-rsa runs/build.json
 python3 scripts/gads.py mutate 1234567890 --ops-file runs/build.json
 ```
 
-The dry run validates with Google and prints the plan and a checksum. Check the budget, the targeting (presence, not interest), the bid strategy and the final URLs. Then apply:
+The dry run validates with Google and prints the plan and a checksum. The plan shows the daily budget with the most Google can charge in a month, the CPC cap, the networks, the location settings and the final URLs, in the account's currency. The example file's budget, CPC cap, location, EU political-ads declaration and ad claims are placeholders: each one is your decision. The example targets people in the location (`PRESENCE`), because Google does not support presence-or-interest for excluded locations ([location targeting](https://developers.google.com/google-ads/api/docs/targeting/location-targeting)). Then apply:
 
 ```bash
 python3 scripts/gads.py mutate 1234567890 --ops-file runs/build.json --apply --confirm <checksum>
 ```
 
-The tool refuses to create an enabled campaign unless you add `--allow-enabled`, which is one more reason to build paused.
+The apply works once, within 24 hours of the dry run, from the same machine. The tool refuses a batch that creates or turns on a campaign as enabled unless you add `--allow-enabled`, which is one more reason to build paused. If it ends with exit 7, the outcome is unknown: run `gads.py changes 1234567890 --days 1` before anything else, and do not run the apply again.
 
 ## Check before you switch it on
 
@@ -91,7 +91,9 @@ Enabling the campaign is its own change with its own approval:
 
 ```bash
 python3 scripts/gads.py mutate 1234567890 --ops-file runs/enable.json
-python3 scripts/gads.py mutate 1234567890 --ops-file runs/enable.json --apply --confirm <checksum>
+python3 scripts/gads.py mutate 1234567890 --ops-file runs/enable.json --apply --confirm <checksum> --allow-enabled
 ```
+
+`--allow-enabled` is the explicit yes for turning a campaign on; without it the apply is refused.
 
 After a week, run [Turn search terms into negatives](search-terms-to-negatives.md) on the new campaign.

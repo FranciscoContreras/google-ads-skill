@@ -26,7 +26,7 @@
         },
         "geoTargetTypeSetting": {
           "positiveGeoTargetType": "PRESENCE",
-          "negativeGeoTargetType": "PRESENCE_OR_INTEREST"
+          "negativeGeoTargetType": "PRESENCE"
         },
         "targetSpend": {
           "cpcBidCeilingMicros": "24000000"
@@ -39,7 +39,9 @@
     "campaignCriterionOperation": {
       "create": {
         "campaign": "customers/0000000000/campaigns/-2",
-        "geoTargetConstant": "geoTargetConstants/2840",
+        "location": {
+          "geoTargetConstant": "geoTargetConstants/2840"
+        },
         "negative": false
       }
     }

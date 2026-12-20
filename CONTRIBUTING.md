@@ -6,7 +6,7 @@ Thanks for helping. A few rules keep this skill safe to point at a real ad accou
 
 - Runtime code uses the Python standard library only. Development tools such as ruff run in CI, never at runtime.
 - Every behaviour change comes with a test in `tests/`. Tests never call live APIs; mock the HTTP layer.
-- Anything that writes to an account goes through the dry run and checksum path in `gads.py mutate` (or `conversions.py upload` for conversions). Don't add a second write path.
+- Anything that writes to an account or sends data to Google goes through the one write contract in `scripts/write_guard.py`, as `gads.py mutate`, `gads.py offline-upload` and `conversions.py upload` do: a dry run that Google validated, a recorded approval used once, `--confirm` with the checksum, an audit intent before the live request, the request sent once, and exit 6 for a partial failure and 7 for an unknown outcome. Don't add a write that skips it, and don't add retries to a live write.
 - Claims about Google's APIs or policies cite a `developers.google.com` or `support.google.com` URL next to the claim.
 - No real customer IDs, client names, tokens or personal data in code, tests, examples or issues. `secret_guard.py` runs in CI.
 

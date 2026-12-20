@@ -31,7 +31,7 @@ import ssl
 import sys
 import time
 import urllib.parse
-from html.parser import HTMLParser
+from html import unescape
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +52,7 @@ SRC_CLICK_IDS = "https://support.google.com/google-ads/answer/9744275"
 SRC_CALLS = "https://support.google.com/google-ads/answer/6095883"
 SRC_GATEWAY = "https://developers.google.com/tag-platform/tag-manager/gateway/setup-guide"
 SRC_PERF = "https://web.dev/articles/tag-best-practices"
+SRC_DESTINATION = "https://support.google.com/adspolicy/answer/6368661"
 
 CONSENT_KEYS = ("ad_storage", "analytics_storage", "ad_user_data", "ad_personalization")
 CLICK_ID_NAMES = ("gclid", "gbraid", "wbraid")
@@ -122,6 +123,8 @@ def check_url(url: str, allow_private: bool) -> tuple[urllib.parse.SplitResult, 
     host = parts.hostname
     if not host:
         raise FetchError("URL has no host.")
+    if parts.port == 0:
+        raise FetchError("URL has an invalid port.")
     addresses = resolve_host(host)
     if not addresses:
         raise FetchError("host resolved to no addresses.")
@@ -202,12 +205,14 @@ def _request(parts: urllib.parse.SplitResult, ip: str, deadline: float) -> tuple
 def fetch_page(url: str, allow_private: bool = False) -> dict[str, Any]:
     deadline = time.monotonic() + TIMEOUT_SECONDS
     hops: list[str] = []
+    hop_statuses: list[int] = []
     current = url
     for _ in range(MAX_REDIRECTS + 1):
         parts, ip = check_url(current, allow_private)
         status, headers, body, truncated = _request(parts, ip, deadline)
         if status in (301, 302, 303, 307, 308) and headers.get("location"):
             hops.append(snip(current, 200))
+            hop_statuses.append(status)
             current = urllib.parse.urljoin(current, headers["location"])
             continue
         match = re.search(r"charset=([\w-]+)", headers.get("content-type", ""), re.I)
@@ -220,6 +225,7 @@ def fetch_page(url: str, allow_private: bool = False) -> dict[str, Any]:
             "final_url": current,
             "status": status,
             "redirects": hops,
+            "redirect_statuses": hop_statuses,
             "bytes": len(body),
             "truncated": truncated,
             "content_type": snip(headers.get("content-type", ""), 80),
@@ -230,7 +236,9 @@ def fetch_page(url: str, allow_private: bool = False) -> dict[str, Any]:
 # ---------------------------------------------------------------- parsing
 
 
-SCRIPT_RE = re.compile(r"<script\b([^>]*)>(.*?)</script\s*>", re.I | re.S)
+TAG_NAME_RE = re.compile(r"[^\s/>]*")
+QUOTE_OR_END_RE = re.compile(r"""[>"']""")
+NON_NEWLINE_RE = re.compile(r"[^\n]")
 ATTR_RE = re.compile(r"""([a-zA-Z_:][-\w:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?""")
 LOADER_RE = re.compile(r"(?:/gtag/js|/gtm\.js)\?[^\"'\s>]*\bid=((?:G|AW|GT|GTM)-[A-Za-z0-9]+)", re.I)
 INLINE_GTM_RE = re.compile(r"googletagmanager\.com/gtm\.js", re.I)
@@ -245,40 +253,389 @@ def parse_attrs(raw: str) -> dict[str, str | None]:
     attrs: dict[str, str | None] = {}
     for m in ATTR_RE.finditer(raw):
         value = m.group(2) if m.group(2) is not None else m.group(3) if m.group(3) is not None else m.group(4)
-        attrs[m.group(1).lower()] = value
+        attrs.setdefault(m.group(1).lower(), value)
     return attrs
 
 
-class _PageParser(HTMLParser):
+MODEL_TAGS = frozenset({"form", "input", "textarea", "select", "a"})
+
+
+class PageModel:
     def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
         self.forms: list[dict[str, Any]] = []
         self.tel_links: list[str] = []
-        self._form: dict[str, Any] | None = None
         self.text_parts: list[str] = []
-        self._skip = 0
+        self.noscript_forms = 0
+        self._form: dict[str, Any] | None = None
+        self._by_id: dict[str, dict[str, Any]] = {}
+        self._linked: list[tuple[str, dict[str, str]]] = []
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        a = {k.lower(): (v or "") for k, v in attrs}
-        if tag in ("script", "style"):
-            self._skip += 1
+    def start_tag(self, tag: str, raw_attrs: str) -> None:
+        if tag not in MODEL_TAGS:
+            return
+        a = {k: unescape(v or "") for k, v in parse_attrs(raw_attrs).items()}
         if tag == "form":
-            self._form = {"action": a.get("action", ""), "inputs": []}
-            self.forms.append(self._form)
-        elif tag in ("input", "textarea", "select") and self._form is not None:
-            self._form["inputs"].append({"name": a.get("name", "").lower(), "type": a.get("type", "text").lower()})
-        elif tag == "a" and a.get("href", "").lower().startswith("tel:"):
-            self.tel_links.append(a["href"])
+            if self._form is None:
+                self._form = {"action": a.get("action", ""), "role": a.get("role", "").strip().lower(), "inputs": []}
+                self.forms.append(self._form)
+                if a.get("id"):
+                    self._by_id.setdefault(a["id"], self._form)
+        elif tag == "a":
+            if a.get("href", "").lower().startswith("tel:"):
+                self.tel_links.append(a["href"])
+        else:
+            kind = a.get("type", "text").strip().lower() or "text"
+            if kind == "text" and "hidden" in a:
+                kind = "hidden"
+            field = {"name": a.get("name", "").lower(), "type": kind}
+            if "form" in a:
+                self._linked.append((a["form"], field))
+            elif self._form is not None:
+                self._form["inputs"].append(field)
 
-    def handle_endtag(self, tag: str) -> None:
-        if tag in ("script", "style") and self._skip:
-            self._skip -= 1
+    def finish(self) -> None:
+        for owner, field in self._linked:
+            form = self._by_id.get(owner)
+            if form is not None:
+                form["inputs"].append(field)
+        self._linked = []
+
+    def end_tag(self, tag: str) -> None:
         if tag == "form":
             self._form = None
 
-    def handle_data(self, data: str) -> None:
-        if not self._skip:
-            self.text_parts.append(data)
+    def text(self, data: str) -> None:
+        if data:
+            self.text_parts.append(unescape(data))
+
+
+def _blank(text: str) -> str:
+    return NON_NEWLINE_RE.sub(" ", text)
+
+
+def _tag_end(html: str, start: int, name_end: int) -> int:
+    n = len(html)
+    k = name_end
+    while True:
+        m = QUOTE_OR_END_RE.search(html, k)
+        if m is None:
+            return n
+        at = m.start()
+        if m.group() == ">":
+            return at + 1
+        back = at - 1
+        while back > start and html[back] in " \t\r\n\f":
+            back -= 1
+        if html[back] != "=":
+            k = at + 1
+            continue
+        close = html.find(m.group(), at + 1)
+        if close < 0:
+            return n
+        k = close + 1
+
+
+def scan_html(html: str) -> tuple[str, list[dict[str, Any]]]:
+    cleaned, scripts, _ = scan_page(html)
+    return cleaned, scripts
+
+
+def scan_page(html: str) -> tuple[str, list[dict[str, Any]], PageModel]:
+    n = len(html)
+    low = html.lower()
+    blanks: list[tuple[int, int]] = []
+    scripts: list[dict[str, Any]] = []
+    model = PageModel()
+    depth = 0
+    template_start = 0
+    pos = 0
+    while pos < n:
+        i = html.find("<", pos)
+        if depth == 0:
+            model.text(html[pos : n if i < 0 else i])
+        if i < 0 or i + 1 >= n:
+            break
+        nxt = html[i + 1]
+        if html.startswith("<!--", i):
+            close = html.find("-->", i + 4)
+            end = n if close < 0 else close + 3
+            if depth == 0:
+                blanks.append((i, end))
+            pos = end
+        elif nxt in "!?":
+            close = html.find(">", i + 2)
+            pos = n if close < 0 else close + 1
+        elif nxt == "/":
+            if i + 2 < n and html[i + 2].isascii() and html[i + 2].isalpha():
+                name = TAG_NAME_RE.match(low, i + 2).group()
+                close = html.find(">", i + 2)
+                end = n if close < 0 else close + 1
+                if name == "template" and depth > 0:
+                    depth -= 1
+                    if depth == 0:
+                        blanks.append((template_start, end))
+                elif depth == 0:
+                    model.end_tag(name)
+                pos = end
+            else:
+                pos = i + 2
+        elif nxt.isascii() and nxt.isalpha():
+            name_end = TAG_NAME_RE.match(low, i + 1).end()
+            name = low[i + 1 : name_end]
+            end = _tag_end(html, i, name_end)
+            pos = end
+            if depth == 0:
+                model.start_tag(name, html[name_end:end])
+            if name == "template":
+                if depth == 0:
+                    template_start = i
+                depth += 1
+            elif name in ("script", "style", "textarea", "title", "noscript"):
+                close = low.find("</" + name, end)
+                body_end = n if close < 0 else close
+                if name == "script" and depth == 0:
+                    attrs = parse_attrs(html[name_end:end])
+                    scripts.append(
+                        {
+                            "offset": i,
+                            "attrs": attrs,
+                            "src": attrs.get("src") or "",
+                            "raw_body": html[end:body_end],
+                            "unclosed": close < 0,
+                        }
+                    )
+                elif name in ("textarea", "title", "noscript") and depth == 0:
+                    blanks.append((end, body_end))
+                    if name == "noscript":
+                        model.noscript_forms += low.count("<form", end, body_end)
+                if close < 0:
+                    pos = n
+                else:
+                    gt = html.find(">", close)
+                    pos = n if gt < 0 else gt + 1
+        else:
+            if depth == 0:
+                model.text("<")
+            pos = i + 1
+    if depth > 0:
+        blanks.append((template_start, n))
+    pieces: list[str] = []
+    last = 0
+    for start, stop in blanks:
+        pieces.append(html[last:start])
+        pieces.append(_blank(html[start:stop]))
+        last = stop
+    pieces.append(html[last:])
+    model.finish()
+    return "".join(pieces), scripts, model
+
+
+JS_MIME_TYPES = frozenset(
+    {
+        "module",
+        "text/javascript",
+        "application/javascript",
+        "text/ecmascript",
+        "application/ecmascript",
+        "application/x-javascript",
+        "text/x-javascript",
+        "text/jscript",
+        "text/livescript",
+        "text/x-ecmascript",
+        *(f"text/javascript1.{n}" for n in range(6)),
+    }
+)
+
+REGEX_KEYWORDS = frozenset(
+    {
+        "return",
+        "typeof",
+        "instanceof",
+        "in",
+        "new",
+        "delete",
+        "void",
+        "throw",
+        "case",
+        "do",
+        "else",
+    }
+)
+
+CONTEXTUAL_WORDS = frozenset({"of", "yield", "await", "let", "async", "get", "set", "static"})
+PAREN_KEYWORDS = frozenset({"if", "while", "for", "with"})
+WHITESPACE = " \t\r\n\f\v"
+UNCLOSED_DETAIL = (
+    "Depends on a <script> with no closing </script> before the end of the page: browsers do not run it, "
+    "and a cut-off download ends the same way, so the result cannot be read from this copy."
+)
+AMBIGUOUS_DETAIL = (
+    "Depends on script text the checker cannot read without a full JavaScript parser "
+    "(a '/' after '}' or after of/yield/await/let/async/get/set/static)."
+)
+
+
+def is_executable_script(attrs: dict[str, str | None]) -> bool:
+    kind = (attrs.get("type") or "").split(";", 1)[0].strip().lower()
+    return not kind or kind in JS_MIME_TYPES
+
+
+def lex_js(source: str, regex_at: int | None = None) -> tuple[str, int | None]:
+    out = list(source)
+    n = len(source)
+    i = 0
+    mode = 0
+    depth = 0
+    saved_depths: list[int] = []
+    paren_flags: list[bool] = []
+    in_template = False
+    first_ambiguous: int | None = None
+    no_regex_close_before = -1
+
+    def blank(start: int, end: int) -> None:
+        for k in range(start, min(end, n)):
+            if out[k] not in "\r\n":
+                out[k] = " "
+
+    def skip_space_back(j: int) -> int:
+        while j >= 0 and source[j] in WHITESPACE:
+            j -= 1
+        return j
+
+    def follows_dot(start: int) -> bool:
+        j = skip_space_back(start - 1)
+        return j >= 0 and source[j] == "." and not (j > 0 and source[j - 1] == ".")
+
+    def paren_keyword_before(start: int) -> bool:
+        end = skip_space_back(start - 1) + 1
+        begin = end
+        while begin > 0 and (source[begin - 1].isalnum() or source[begin - 1] in "_$"):
+            begin -= 1
+        return source[begin:end] in PAREN_KEYWORDS and not follows_dot(begin)
+
+    while i < n:
+        c = source[i]
+        if in_template:
+            if c == "\\":
+                i += 2
+            elif c == "`":
+                in_template = False
+                mode = 1
+                i += 1
+            elif c == "$" and source.startswith("${", i):
+                saved_depths.append(depth)
+                depth = 0
+                in_template = False
+                mode = 0
+                i += 2
+            else:
+                i += 1
+        elif c in " \t\r\n\f\v":
+            i += 1
+        elif c in "'\"":
+            j = i + 1
+            while j < n and source[j] != c:
+                j += 2 if source[j] == "\\" else 1
+            i = min(j + 1, n)
+            mode = 1
+        elif c == "`":
+            in_template = True
+            i += 1
+        elif c == "/" and source.startswith("//", i):
+            end = i
+            while end < n and source[end] not in "\r\n":
+                end += 1
+            blank(i, end)
+            i = end
+        elif c == "/" and source.startswith("/*", i):
+            close = source.find("*/", i + 2)
+            end = n if close < 0 else close + 2
+            blank(i, end)
+            i = end
+        elif c == "/":
+            end = -1
+            as_regex = mode == 0 or i == regex_at
+            if mode == 2 and first_ambiguous is None:
+                first_ambiguous = i
+            if as_regex and i >= no_regex_close_before:
+                j = i + 1
+                in_class = False
+                while j < n and source[j] not in "\r\n":
+                    ch = source[j]
+                    if ch == "\\":
+                        j += 2
+                        continue
+                    if ch == "[":
+                        in_class = True
+                    elif ch == "]":
+                        in_class = False
+                    elif ch == "/" and not in_class:
+                        end = j + 1
+                        break
+                    j += 1
+                if end < 0:
+                    no_regex_close_before = j
+            if end < 0:
+                i += 1
+                mode = 0
+            else:
+                i = end
+                mode = 1
+        elif c == "{":
+            depth += 1
+            i += 1
+            mode = 0
+        elif c == "}":
+            if depth == 0 and saved_depths:
+                depth = saved_depths.pop()
+                in_template = True
+            else:
+                depth = max(0, depth - 1)
+                mode = 2
+            i += 1
+        elif c.isalpha() or c in "_$" or ord(c) > 127:
+            j = i + 1
+            while j < n and (source[j].isalnum() or source[j] in "_$" or ord(source[j]) > 127):
+                j += 1
+            word = source[i:j]
+            if follows_dot(i):
+                mode = 1
+            elif word in CONTEXTUAL_WORDS:
+                mode = 2
+            else:
+                mode = 0 if word in REGEX_KEYWORDS else 1
+            i = j
+        elif c.isdigit():
+            j = i + 1
+            while j < n and (source[j].isalnum() or source[j] in "_."):
+                j += 1
+            mode = 1
+            i = j
+        elif c == "(":
+            paren_flags.append(paren_keyword_before(i))
+            mode = 0
+            i += 1
+        elif c == ")":
+            mode = 0 if paren_flags and paren_flags.pop() else 1
+            i += 1
+        elif c in "+-" and source.startswith(c * 2, i):
+            mode = 1
+            i += 2
+        else:
+            mode = 1 if c == "]" else 0
+            i += 1
+    return "".join(out), first_ambiguous
+
+
+def strip_js_comments(source: str) -> str:
+    return lex_js(source)[0]
+
+
+def safe_hostname(url: str) -> str | None:
+    try:
+        return urllib.parse.urlsplit(url).hostname
+    except ValueError:
+        return None
 
 
 def _call_slice(text: str, start: int, limit: int = 1200) -> str:
@@ -288,18 +645,49 @@ def _call_slice(text: str, start: int, limit: int = 1200) -> str:
     return window if end < 0 else window[: end + 2]
 
 
-def analyse_html(html: str, page_host: str | None = None) -> dict[str, Any]:
+def prepare_html(html: str) -> tuple[PageModel, list[dict[str, Any]]]:
+    _, found, model = scan_page(html)
     scripts = []
-    for m in SCRIPT_RE.finditer(html):
-        attrs = parse_attrs(m.group(1))
-        scripts.append({"offset": m.start(), "attrs": attrs, "src": attrs.get("src") or "", "body": m.group(2)})
+    for s in found:
+        if not is_executable_script(s["attrs"]):
+            continue
+        body, ambiguous = lex_js(s["raw_body"])
+        alt_body = None
+        if ambiguous is not None:
+            alt = lex_js(s["raw_body"], regex_at=ambiguous)[0]
+            alt_body = alt if alt != body else None
+        scripts.append(
+            {
+                "offset": s["offset"],
+                "attrs": s["attrs"],
+                "src": s["src"],
+                "body": body,
+                "alt_body": alt_body,
+                "unclosed": s["unclosed"],
+            }
+        )
 
-    parser = _PageParser()
-    try:
-        parser.feed(html)
-        parser.close()
-    except Exception:  # untrusted markup must never crash the check
-        pass
+    return model, scripts
+
+
+def analyse_html(html: str, page_host: str | None = None) -> dict[str, Any]:
+    parser, scripts = prepare_html(html)
+    return collect_info(parser, scripts, page_host, False)
+
+
+def collect_info(
+    parser: PageModel, prepared: list[dict[str, Any]], page_host: str | None, alternative: bool
+) -> dict[str, Any]:
+    scripts = [
+        {
+            "offset": s["offset"],
+            "attrs": s["attrs"],
+            "src": s["src"],
+            "body": s["alt_body"] if alternative and s["alt_body"] is not None else s["body"],
+        }
+        for s in prepared
+        if not (alternative and s["unclosed"])
+    ]
 
     # Google tag loaders, in document order.
     loaders = []
@@ -316,7 +704,7 @@ def analyse_html(html: str, page_host: str | None = None) -> dict[str, Any]:
             ids = re.findall(r"GTM-[A-Z0-9]{4,}", body)
             tag_id = ids[0] if ids else None
         if kind:
-            host = urllib.parse.urlsplit(src).hostname if src else None
+            host = safe_hostname(src) if src else None
             loaders.append({**s, "kind": kind, "tag_id": tag_id, "host": host})
 
     all_ids: list[str] = []
@@ -356,7 +744,7 @@ def analyse_html(html: str, page_host: str | None = None) -> dict[str, Any]:
 
     third_party_hosts: list[str] = []
     for s in scripts:
-        host = urllib.parse.urlsplit(s["src"]).hostname if s["src"] else None
+        host = safe_hostname(s["src"]) if s["src"] else None
         if host and host != page_host and host not in third_party_hosts:
             third_party_hosts.append(host)
 
@@ -376,6 +764,7 @@ def analyse_html(html: str, page_host: str | None = None) -> dict[str, Any]:
         "user_data": bool(USER_DATA_RE.search(inline_text)),
         "forms": parser.forms,
         "tel_links": parser.tel_links,
+        "noscript_forms": parser.noscript_forms,
         "phone_numbers": phone_numbers,
         "page_text": text,
         "third_party_hosts": third_party_hosts,
@@ -395,12 +784,111 @@ def check(
     return out
 
 
-def run_checks(info: dict[str, Any], page_host: str | None = None) -> list[dict[str, Any]]:
+def http_status_check(fetch_meta: dict[str, Any] | None) -> dict[str, Any]:
+    title = "Page answers with a working HTTP status"
+    if fetch_meta is None:
+        return check(
+            "http_status",
+            title,
+            "not_applicable",
+            "A saved file has no HTTP status. Check the live URL for it.",
+            "None.",
+            SRC_DESTINATION,
+        )
+    status = fetch_meta.get("status")
+    if not isinstance(status, int) or status < 200:
+        return check("http_status", title, "unknown", "The HTTP status could not be read.", "None.", SRC_DESTINATION)
+    hop_urls = list(fetch_meta.get("redirects") or [])
+    hop_codes = list(fetch_meta.get("redirect_statuses") or [])
+    n = len(hop_urls)
+    chain = [f"{code} {url}" for code, url in zip(hop_codes, hop_urls, strict=False)]
+    chain.append(f"final {status} {fetch_meta.get('final_url', '')}")
+    if status >= 400:
+        return check(
+            "http_status",
+            title,
+            "fail",
+            f"The page answered HTTP {status}"
+            + (f" after {n} redirect(s)" if n else "")
+            + ". A visitor from an ad lands on an error page, whatever the tags say.",
+            "Fix the URL or the server so the page answers 200 before sending paid traffic to it.",
+            SRC_DESTINATION,
+            chain if n else None,
+        )
+    if status >= 300:
+        return check(
+            "http_status",
+            title,
+            "warn",
+            f"The page answered HTTP {status} without a Location header.",
+            "Make the URL answer 200 directly.",
+            SRC_DESTINATION,
+            chain,
+        )
+    if n:
+        return check(
+            "http_status",
+            title,
+            "warn",
+            f"The page answered HTTP {status} after {n} redirect(s). Each hop adds latency, "
+            "and a redirect that drops the query string drops the click id.",
+            "Use the final address as the ad's final URL.",
+            SRC_DESTINATION,
+            chain,
+        )
+    return check("http_status", title, "pass", f"The page answered HTTP {status}.", "None.", SRC_DESTINATION)
+
+
+LEAD_FORM_FIX = (
+    "Give every form that can submit a lead hidden gclid, gbraid and wbraid inputs and fill them from the landing "
+    "URL or a first-party cookie. Search forms (role=search or a search input) and login forms (a password input) "
+    "are skipped; any other form, such as a newsletter signup, counts unless it never creates a lead you report "
+    "to Google Ads."
+)
+
+
+def click_id_name(name: str) -> str:
+    if name.endswith("]") and "[" in name:
+        return name[name.rfind("[") + 1 : -1]
+    return name
+
+
+def form_kind(form: dict[str, Any]) -> str:
+    if any(click_id_name(i["name"]) in CLICK_ID_NAMES for i in form["inputs"]):
+        return "lead"
+    if any(i["type"] == "password" for i in form["inputs"]):
+        return "password"
+    if form.get("role") == "search" or any(i["type"] == "search" for i in form["inputs"]):
+        return "search"
+    return "lead"
+
+
+def sentences(*parts: str) -> str:
+    return " ".join(p if p.endswith(".") else p + "." for p in parts if p)
+
+
+def skipped_forms_note(search: int, password: int) -> str:
+    parts = []
+    if search:
+        parts.append(f'{search} search form(s) (role="search" or an input of type="search")')
+    if password:
+        parts.append(f"{password} form(s) with a password field")
+    if not parts:
+        return ""
+    note = "Skipped " + " and ".join(parts)
+    if password:
+        note += "; a signup form among them needs the click-id inputs too"
+    return note + "."
+
+
+def run_checks(
+    info: dict[str, Any], page_host: str | None = None, fetch_meta: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
     loaders = info["loaders"]
     gtag_loaders = [loader for loader in loaders if loader["kind"] == "gtag"]
     has_gtm = bool(info["gtm_ids"]) or any(loader["kind"] == "gtm" for loader in loaders)
     has_tag = bool(loaders) or bool([i for i in info["all_ids"] if not i.startswith("GTM-")]) or has_gtm
-    out: list[dict[str, Any]] = []
+    out: list[dict[str, Any]] = [http_status_check(fetch_meta)]
 
     # Google tag present
     if loaders or info["all_ids"]:
@@ -646,40 +1134,88 @@ def run_checks(info: dict[str, Any], page_host: str | None = None) -> list[dict[
         )
 
     # Forms and click ids
-    forms = info["forms"]
-    hidden = [f for f in forms if any(i["type"] == "hidden" and i["name"] in CLICK_ID_NAMES for i in f["inputs"])]
-    if not forms:
+    all_forms = list(enumerate(info["forms"], start=1))
+    kinds = [form_kind(f) for _, f in all_forms]
+    lead_forms = [pair for pair, kind in zip(all_forms, kinds, strict=True) if kind == "lead"]
+    skipped_note = skipped_forms_note(kinds.count("search"), kinds.count("password"))
+    forms = [f for _, f in lead_forms]
+    noscript_note = (
+        f"{info['noscript_forms']} form(s) inside <noscript> are ignored: browsers that run scripts never show them."
+        if info["noscript_forms"]
+        else ""
+    )
+    form_missing = [
+        [
+            n
+            for n in CLICK_ID_NAMES
+            if not any(i["type"] == "hidden" and click_id_name(i["name"]) == n for i in f["inputs"])
+        ]
+        for f in forms
+    ]
+    all_complete = not any(form_missing)
+    any_hidden = any(len(m) < len(CLICK_ID_NAMES) for m in form_missing)
+    if all_forms and not forms:
         out.append(
             check(
                 "form_click_ids",
                 "Forms carry gclid, gbraid and wbraid",
                 "unknown",
-                "No <form> element in the static HTML; the form may be embedded or rendered by JavaScript.",
+                sentences(
+                    "No lead form in the static HTML; the lead form may be embedded or rendered by JavaScript",
+                    skipped_note,
+                    noscript_note,
+                ),
+                LEAD_FORM_FIX,
+                SRC_CLICK_IDS,
+            )
+        )
+    elif not forms:
+        out.append(
+            check(
+                "form_click_ids",
+                "Forms carry gclid, gbraid and wbraid",
+                "unknown",
+                sentences(
+                    "No <form> element in the static HTML; the form may be embedded or rendered by JavaScript",
+                    noscript_note,
+                ),
                 "Add hidden gclid, gbraid and wbraid inputs to the lead form and fill them from the URL or cookie.",
                 SRC_CLICK_IDS,
             )
         )
-    elif hidden and info["capture_script"]:
+    elif all_complete and info["capture_script"]:
         out.append(
             check(
                 "form_click_ids",
                 "Forms carry gclid, gbraid and wbraid",
                 "pass",
-                f"{len(hidden)} of {len(forms)} form(s) have hidden click-id inputs and a capture script is present.",
+                sentences(
+                    f"All {len(forms)} form(s) carry hidden gclid, gbraid and wbraid inputs "
+                    "and a capture script is present",
+                    skipped_note,
+                ),
                 "None.",
                 SRC_CLICK_IDS,
             )
         )
-    elif hidden or info["capture_script"]:
+    elif any_hidden or info["capture_script"]:
+        if all_complete:
+            form_detail = "Hidden click-id inputs exist without a capture script that fills them."
+        else:
+            form_detail = "; ".join(
+                f"form #{i} ({snip(f['action'], 60) or 'no action'}) lacks {', '.join(missing)}"
+                for (i, f), missing in zip(lead_forms, form_missing, strict=True)
+                if missing
+            )
+            if not info["capture_script"]:
+                form_detail += "; no capture script fills them"
         out.append(
             check(
                 "form_click_ids",
                 "Forms carry gclid, gbraid and wbraid",
                 "warn",
-                "Hidden click-id inputs exist without a capture script that fills them."
-                if hidden
-                else "A capture script exists but no form has hidden gclid, gbraid or wbraid inputs.",
-                "Capture the ids from the URL into a first-party cookie and write them to hidden form fields.",
+                sentences(form_detail, skipped_note) if skipped_note else form_detail,
+                LEAD_FORM_FIX,
                 SRC_CLICK_IDS,
             )
         )
@@ -689,8 +1225,11 @@ def run_checks(info: dict[str, Any], page_host: str | None = None) -> list[dict[
                 "form_click_ids",
                 "Forms carry gclid, gbraid and wbraid",
                 "fail",
-                f"{len(forms)} form(s) with no hidden click-id inputs and no capture script; "
-                "leads lose their click ids.",
+                f"{len(forms)} form(s) with no hidden click-id inputs and no capture script in the HTML; "
+                + sentences(
+                    "unless a bundled script sends the ids with the lead, leads lose their click ids",
+                    skipped_note,
+                ),
                 "Add hidden gclid, gbraid and wbraid inputs and a script that fills them from the landing URL.",
                 SRC_CLICK_IDS,
             )
@@ -868,12 +1407,38 @@ def run_checks(info: dict[str, Any], page_host: str | None = None) -> list[dict[
 
 
 def summarise(checks: list[dict[str, Any]]) -> dict[str, int]:
-    return {s: sum(1 for c in checks if c["status"] == s) for s in ("pass", "warn", "fail", "unknown")}
+    return {
+        s: sum(1 for c in checks if c["status"] == s) for s in ("pass", "warn", "fail", "unknown", "not_applicable")
+    }
+
+
+def merge_readings(
+    primary: list[dict[str, Any]], alternative: list[dict[str, Any]], detail: str = AMBIGUOUS_DETAIL
+) -> list[dict[str, Any]]:
+    other = {c["id"]: c for c in alternative}
+    merged = []
+    for c in primary:
+        twin = other.pop(c["id"], None)
+        merged.append(c if twin is not None and twin["status"] == c["status"] else _depends_on_parse(c, detail))
+    merged.extend(_depends_on_parse(c, detail) for c in other.values())
+    return merged
+
+
+def _depends_on_parse(c: dict[str, Any], detail: str) -> dict[str, Any]:
+    return check(c["id"], c["title"], "unknown", detail, "Confirm in the browser with Tag Assistant.", c["source"])
 
 
 def analyse(html: str, source: str, page_host: str | None, fetch_meta: dict[str, Any] | None = None) -> dict[str, Any]:
-    info = analyse_html(html, page_host)
-    checks = run_checks(info, page_host)
+    parser, prepared = prepare_html(html)
+    checks = run_checks(collect_info(parser, prepared, page_host, False), page_host, fetch_meta)
+    reasons = []
+    if any(s["alt_body"] is not None for s in prepared):
+        reasons.append(AMBIGUOUS_DETAIL)
+    if any(s["unclosed"] for s in prepared):
+        reasons.append(UNCLOSED_DETAIL)
+    if reasons:
+        alternative = run_checks(collect_info(parser, prepared, page_host, True), page_host, fetch_meta)
+        checks = merge_readings(checks, alternative, " ".join(reasons))
     out: dict[str, Any] = {
         "untrusted": True,
         "notice": "Snippets are quoted from an untrusted page. "
@@ -905,14 +1470,25 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.html_file:
             html = Path(args.html_file).read_text(encoding="utf-8", errors="replace")[:MAX_BYTES]
-            host = urllib.parse.urlsplit(args.base_url).hostname if args.base_url else None
+            host = safe_hostname(args.base_url) if args.base_url else None
             result = analyse(html, args.html_file, host)
         else:
             page = fetch_page(args.url, args.allow_private)
-            host = urllib.parse.urlsplit(page["final_url"]).hostname
-            meta = {k: page[k] for k in ("final_url", "status", "redirects", "bytes", "truncated", "content_type")}
+            host = safe_hostname(page["final_url"])
+            meta = {
+                k: page[k]
+                for k in (
+                    "final_url",
+                    "status",
+                    "redirects",
+                    "redirect_statuses",
+                    "bytes",
+                    "truncated",
+                    "content_type",
+                )
+            }
             result = analyse(page["html"], args.url, host, meta)
-    except (FetchError, OSError) as exc:
+    except (FetchError, OSError, ValueError) as exc:
         print(json.dumps({"untrusted": True, "ok": False, "error": snip(str(exc), 200)}, indent=2))
         return 2
     print(json.dumps(result, indent=2))

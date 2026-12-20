@@ -17,8 +17,11 @@ Covers:
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -85,7 +88,8 @@ class GadsCoreTests(unittest.TestCase):
         corp_addr = "Ops.Team" + "@" + "acme.example"
         self.assertEqual(gads.normalize_email_for_ec(gmail_addr), "janedoe" + "@" + "gmail.com")
         self.assertEqual(gads.normalize_email_for_ec(corp_addr), "ops.team" + "@" + "acme.example")
-        self.assertEqual(gads.normalize_phone_e164("(415) 555-0199"), "+14155550199")
+        self.assertEqual(gads.normalize_phone_e164("(415) 555-0199", "1"), "+14155550199")
+        self.assertEqual(gads.normalize_phone_e164("(415) 555-0199"), "")
         self.assertEqual(gads.normalize_phone_e164("+44 20 7946 0958"), "+442079460958")
 
     def test_error_classifier_distinguishes_transient_vs_permanent(self) -> None:
@@ -159,7 +163,7 @@ class GadsCoreTests(unittest.TestCase):
 
         with mock.patch.object(gads, "api_call", boom):
             with self.assertRaises(gads.ApiError) as ctx:
-                gads.keyword_planner_metrics({}, "v26", "1234567890", ["a"], [])
+                gads.keyword_planner_metrics({}, "v26", "1234567890", ["a"], ["2276"], "1001")
         self.assertIn("Keyword Planner needs Basic or Standard access; Explorer cannot use it.", ctx.exception.message)
 
     def test_version_probe_starts_at_v27(self) -> None:
@@ -226,10 +230,11 @@ class GadsCoreTests(unittest.TestCase):
 
     def test_mutate_cap_message_is_honest(self) -> None:
         ops = [{}] * (gads.MAX_MUTATE_OPERATIONS + 1)
-        with self.assertRaises(gads.ConfigError) as ctx:
-            gads.atomic_mutate({}, "v26", "1234567890", ops)
-        self.assertIn("splits at 5,000", str(ctx.exception))
-        self.assertIn("10,000", str(ctx.exception))
+        problems = gads.check_operations(ops, partial_failure=False)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("at most 5,000", problems[0])
+        self.assertIn("does not split files", problems[0])
+        self.assertFalse(hasattr(gads, "atomic_mutate"))
 
     def test_paths_honour_xdg_variables(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -394,18 +399,44 @@ class RsaLinterTests(unittest.TestCase):
 
 
 class ReviewGateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        env = mock.patch.dict(os.environ, {"XDG_STATE_HOME": state.name, "HOME": state.name})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def verify_gate(self, ws: Path) -> tuple[int, dict]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = triad_router.main(["verify-gate", "--workspace", str(ws), "--gate", "all"])
+        return rc, json.loads(out.getvalue())
+
     def test_router_blocks_unapproved_urls_and_passes_valid(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp) / "mission-01"
             rc = triad_router.main(["plan", "--workspace", str(ws), "--mission", "Test gates", "--mode", "solo"])
             self.assertEqual(rc, 0)
 
+            competitor = {
+                "longest_running_hooks": ["Same-day audit", "No lock-in contract"],
+                "dominant_offer": "Free technical audit",
+                "landing_page_weakness": "Nine-field form above the fold",
+                "improved_angle": "Audit in 48 hours with a named reviewer",
+            }
             (ws / "01-research-dossier.json").write_text(
                 json.dumps(
                     {
                         "vertical": "seo",
-                        "competitor_ads_analyzed": [{"c": "a"}, {"c": "b"}],
-                        "human_voc_quotes": ["q1", "q2", "q3"],
+                        "competitor_ads_analyzed": [
+                            {"competitor": "competitor-one.example", **competitor},
+                            {"competitor": "competitor-two.example", **competitor},
+                        ],
+                        "human_voc_quotes": [
+                            "We paid for six months and never saw a ranking report.",
+                            {"quote": "The agency kept changing our account manager.", "source": "forum"},
+                            {"excerpt": "I just want to know which pages bring calls.", "url": "https://example.com/t"},
+                        ],
                     }
                 ),
                 encoding="utf-8",
@@ -429,8 +460,18 @@ class ReviewGateTests(unittest.TestCase):
                     op["adGroupAdOperation"]["create"]["ad"]["finalUrls"] = [
                         "https://www.example.com/free-untracked-tool"
                     ]
-            (ws / "03-mutate-operations.json").write_text(json.dumps(tampered_ops), encoding="utf-8")
-            self.assertEqual(triad_router.main(["verify-gate", "--workspace", str(ws), "--gate", "all"]), 3)
+            tampered_path = ws / "03-mutate-operations.json"
+            tampered_path.write_text(json.dumps(tampered_ops), encoding="utf-8")
+            tampered_record = {
+                "checksum": gads.canonical_checksum("0000000000", tampered_ops, False),
+                "customer_id": "0000000000",
+            }
+            gads.checksum_sidecar_path(tampered_path).write_text(json.dumps(tampered_record), encoding="utf-8")
+            rc, result = self.verify_gate(ws)
+            self.assertEqual(rc, 3)
+            self.assertEqual(len(result["errors"]), 1, result["errors"])
+            self.assertIn("UNVERIFIED URL", result["errors"][0])
+            self.assertIn("free-untracked-tool", result["errors"][0])
 
             # 2. Clean mutation pointing to an approved URL must PASS
             clean_ops = json.loads(ATOMIC_EXAMPLE.read_text(encoding="utf-8"))
@@ -600,6 +641,24 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(plugin["version"], gemini["version"])
         self.assertEqual(plugin["description"], market["plugins"][0]["description"])
         self.assertEqual(plugin["description"], gemini["description"])
+
+    def test_version_is_the_same_in_all_five_places(self) -> None:
+        plugin = json.loads((REPO_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
+        gemini = json.loads((REPO_ROOT / "gemini-extension.json").read_text(encoding="utf-8"))["version"]
+        pyproject = re.search(
+            r'^version = "([^"]+)"$', (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"), re.M
+        )
+        skill = re.search(r'^  version: "([^"]+)"$', (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8"), re.M)
+        changelog = re.search(r"^## \[([^\]]+)\]", (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), re.M)
+        found = {
+            "plugin.json": plugin,
+            "gemini-extension.json": gemini,
+            "pyproject.toml": pyproject.group(1) if pyproject else None,
+            "SKILL.md": skill.group(1) if skill else None,
+            "CHANGELOG.md": changelog.group(1) if changelog else None,
+        }
+        self.assertEqual(len(set(found.values())), 1, found)
+        self.assertRegex(plugin, r"^\d+\.\d+\.\d+$")
 
     def test_scripts_carry_pep723_header(self) -> None:
         for script in SCRIPTS_DIR.glob("*.py"):

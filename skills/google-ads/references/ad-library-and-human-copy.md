@@ -42,7 +42,7 @@ Build the set from five distinct buckets. Avoid pinning a single headline to `HE
 
 ### Buzzwords the linter rejects
 
-`research_vault.py lint-rsa` rejects these in headlines and descriptions: `unlock`, `elevate`, `seamless`, `synergy`, `cutting-edge`, `next-gen`, `empower`, `supercharge`, `delve`, `revolutionary`, `game-changing`, `tailored solutions`, `bespoke solutions`, `holistic`, `paradigm`, `transformative`, `unleash`. It also warns about em-dashes, which spend scarce character width.
+`research_vault.py lint-rsa` rejects these in headlines and descriptions: `unlock`, `elevate`, `seamless`, `seamlessly`, `synergy`, `cutting-edge`, `next-gen`, `next-generation`, `empower`, `empowering`, `supercharge`, `turbocharge`, `delve`, `tapestry`, `revolutionary`, `game-changing`, `game changer`, `tailored solutions`, `bespoke solutions`, `holistic`, `paradigm`, `leverage`, `transformative`, `unleash`. It also warns about em-dashes, which spend scarce character width.
 
 The linter accepts one RSA spec, a list of specs, or a mutate-operations file; see `assets/examples/rsa-good.json` and `rsa-bad.json`.
 

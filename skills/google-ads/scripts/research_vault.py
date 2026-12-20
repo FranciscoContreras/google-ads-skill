@@ -236,17 +236,44 @@ def lint_rsa_payload(rsa: dict[str, Any]) -> dict[str, Any]:
         "finalUrls": ["https://..."]
       }
     """
-    raw_headlines = rsa.get("headlines", [])
-    raw_descriptions = rsa.get("descriptions", [])
+    hard_errors: list[str] = []
+    warnings: list[str] = []
+    if not isinstance(rsa, dict):
+        return {
+            "passed": False,
+            "human_conversion_score": 0,
+            "headline_count": 0,
+            "description_count": 0,
+            "proof_signals_detected": 0,
+            "risk_reversal_signals_detected": 0,
+            "hard_errors": ["RSA payload must be a JSON object"],
+            "warnings": warnings,
+        }
+
     path1 = str(rsa.get("path1") or "")
     path2 = str(rsa.get("path2") or "")
     final_urls = rsa.get("finalUrls", [])
+    if not isinstance(final_urls, list):
+        hard_errors.append("finalUrls must be a list")
+        final_urls = []
 
-    hard_errors: list[str] = []
-    warnings: list[str] = []
+    def text_items(field: str) -> list[dict[str, str]]:
+        raw = rsa.get(field, [])
+        if not isinstance(raw, list):
+            hard_errors.append(f"{field} must be a list")
+            return []
+        items: list[dict[str, str]] = []
+        for i, item in enumerate(raw):
+            if isinstance(item, str):
+                items.append({"text": item})
+            elif isinstance(item, dict) and isinstance(item.get("text"), str):
+                items.append(dict(item))
+            else:
+                hard_errors.append(f"{field}[{i}] is not text")
+        return items
 
-    headlines: list[dict[str, str]] = [{"text": h} if isinstance(h, str) else dict(h) for h in raw_headlines]
-    descriptions: list[dict[str, str]] = [{"text": d} if isinstance(d, str) else dict(d) for d in raw_descriptions]
+    headlines = text_items("headlines")
+    descriptions = text_items("descriptions")
 
     if not (3 <= len(headlines) <= 15):
         hard_errors.append(f"RSA requires 3..15 headlines; got {len(headlines)}.")
@@ -472,7 +499,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "lint-rsa":
         raw = Path(args.rsa_file).read_text(encoding="utf-8") if args.rsa_file != "-" else sys.stdin.read()
-        data = json.loads(raw)
+        try:
+            data = json.loads(raw)
+        except ValueError as exc:
+            print(
+                json.dumps(
+                    {"passed": False, "hard_errors": [f"input is not valid JSON ({exc.__class__.__name__})"]},
+                    indent=2,
+                )
+            )
+            return 1
         pairs = find_rsas(data)
         if not pairs:
             print("error: no RSA spec or responsiveSearchAd found in the input.", file=sys.stderr)

@@ -67,9 +67,11 @@ Google validates every operation and nothing is applied. The tool prints a plan 
 python3 scripts/gads.py mutate 1234567890 --ops-file runs/negatives.json --apply --confirm <checksum>
 ```
 
-If the file changed after the dry run, the checksum no longer matches and the apply is refused; run the dry run again. With an agent, this is the moment it stops and asks you. Approving one plan never approves the next.
+If the file changed after the dry run, the checksum no longer matches and the apply is refused; run the dry run again. The same happens when the dry run is more than 24 hours old, was already used, or was made with another login or account. With an agent, this is the moment it stops and asks you. Approving one plan never approves the next.
 
-Both the dry run and the apply are recorded in `~/.local/state/google-ads-skill/audit.jsonl`.
+The apply is sent once. Exit 0 means it was applied. Exit 7 means no clear answer came back and the change may or may not have happened: check it with the commands below before doing anything else, and never re-run the apply.
+
+The dry run, any refusal and the apply are recorded in `~/.local/state/google-ads-skill/audit.jsonl`.
 
 ## Check the result
 

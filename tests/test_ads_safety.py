@@ -9,6 +9,7 @@ import contextlib
 import email.message
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -98,9 +99,17 @@ class _Base(unittest.TestCase):
         gads.API_VERSION_OVERRIDE = None
         self.addCleanup(setattr, gads, "AUDIT_LOG_OVERRIDE", None)
         self.addCleanup(setattr, gads, "API_VERSION_OVERRIDE", None)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GOOGLE_ADS_")}
+        env.update(
+            HOME=str(self.tmp / "home"),
+            XDG_STATE_HOME=str(self.tmp / "state"),
+            XDG_CACHE_HOME=str(self.tmp / "cache"),
+        )
         patches = [
+            mock.patch.dict(os.environ, env, clear=True),
             mock.patch.object(gads, "acquire_rate_slot", lambda *_a, **_k: 0.0),
             mock.patch.object(gads, "mint_access_token", lambda *_a, **_k: "fake-access"),
+            mock.patch.object(gads, "credential_fingerprint", lambda *_a, **_k: "fingerprint"),
             mock.patch.object(gads.time, "sleep", lambda *_a, **_k: None),
             mock.patch.object(gads, "VERSION_CACHE", self.tmp / "api_version.json"),
         ]
@@ -129,8 +138,14 @@ class ChecksumTests(_Base):
         plan = gads.build_plan(CID, paused_campaign_ops())
         self.assertEqual(plan["operations_by_resource"]["campaign"], {"create": 1})
         self.assertEqual(plan["operation_count"], 3)
-        self.assertTrue(any('create campaign "C" status=PAUSED' in line for line in plan["operations"]))
-        self.assertEqual(plan["warnings"], [])  # ad group sits in a campaign created in the same batch
+        self.assertTrue(
+            any(
+                line.startswith(f'#1 create campaign customers/{CID}/campaigns/-2 name="C"')
+                and line.endswith("status=PAUSED")
+                for line in plan["operations"]
+            )
+        )
+        self.assertEqual(plan["warnings"], [])
 
     def test_plan_warns_for_children_of_existing_campaigns_and_enabled_creates(self) -> None:
         ops = [
@@ -138,7 +153,11 @@ class ChecksumTests(_Base):
             {"campaignOperation": {"create": {"name": "E", "resourceName": f"customers/{CID}/campaigns/-9"}}},
         ]
         warnings = " ".join(gads.build_plan(CID, ops)["warnings"])
-        self.assertIn("serves immediately if the campaign is enabled", warnings)
+        self.assertIn(
+            f"creates ad group G with no status (defaults to ENABLED) under existing campaign "
+            f"customers/{CID}/campaigns/55: it serves at once if that campaign is on.",
+            warnings,
+        )
         self.assertIn("--allow-enabled", warnings)
 
     def test_example_ops_file_stays_paused_and_has_no_language_criterion(self) -> None:
@@ -152,7 +171,9 @@ class ChecksumTests(_Base):
 class ProposeAndConfirmTests(_Base):
     def run_mutate(self, ops: list[dict[str, Any]], **kw: Any) -> tuple[dict[str, Any], mock.MagicMock]:
         responses = {
-            "mutateOperationResponses": [{"campaignResult": {"resourceName": f"customers/{CID}/campaigns/777"}}]
+            "mutateOperationResponses": [
+                {"campaignResult": {"resourceName": f"customers/{CID}/campaigns/{777 + i}"}} for i in range(len(ops))
+            ]
         }
         with mock.patch.object(gads, "api_call", return_value=responses) as api:
             out = gads.run_mutate({}, "v26", CID, ops, **kw)
@@ -169,19 +190,29 @@ class ProposeAndConfirmTests(_Base):
     def test_apply_refused_without_confirm(self) -> None:
         with mock.patch.object(gads, "api_call") as api, self.assertRaises(gads.ConfigError) as ctx:
             gads.run_mutate({}, "v26", CID, paused_campaign_ops(), apply=True)
-        self.assertIn("--confirm", str(ctx.exception))
+        self.assertEqual(str(ctx.exception), gads.write_guard.M_NO_CONFIRM)
         api.assert_not_called()
         self.assertEqual(self.log_records()[-1]["outcome"], "refused_no_confirm")
 
     def test_apply_refused_with_wrong_checksum(self) -> None:
         with mock.patch.object(gads, "api_call") as api, self.assertRaises(gads.ConfigError) as ctx:
             gads.run_mutate({}, "v26", CID, paused_campaign_ops(), apply=True, confirm="0" * 64)
-        self.assertIn("does not match", str(ctx.exception))
+        self.assertEqual(str(ctx.exception), gads.write_guard.M_MISMATCH)
         api.assert_not_called()
         self.assertEqual(self.log_records()[-1]["outcome"], "refused_checksum_mismatch")
 
+    def test_apply_refused_without_a_recorded_dry_run_even_with_the_right_checksum(self) -> None:
+        ops = paused_campaign_ops()
+        checksum = gads.build_plan(CID, ops)["checksum"]
+        with mock.patch.object(gads, "api_call") as api, self.assertRaises(gads.ConfigError) as ctx:
+            gads.run_mutate({}, "v26", CID, ops, apply=True, confirm=checksum)
+        self.assertEqual(str(ctx.exception), gads.write_guard.M_NO_VALIDATION)
+        api.assert_not_called()
+        self.assertEqual(self.log_records()[-1]["outcome"], "refused_no_validation")
+
     def test_apply_refused_when_file_changed_after_plan(self) -> None:
         ops = paused_campaign_ops()
+        self.run_mutate(ops)
         checksum = gads.build_plan(CID, ops)["checksum"]
         ops[1]["campaignOperation"]["create"]["name"] = "Changed"
         with mock.patch.object(gads, "api_call") as api, self.assertRaises(gads.ConfigError):
@@ -190,35 +221,44 @@ class ProposeAndConfirmTests(_Base):
 
     def test_enabled_campaign_create_refused_without_allow_enabled(self) -> None:
         ops = paused_campaign_ops()
-        del ops[1]["campaignOperation"]["create"]["status"]  # missing status defaults to ENABLED
+        del ops[1]["campaignOperation"]["create"]["status"]
+        self.run_mutate(ops)
         checksum = gads.build_plan(CID, ops)["checksum"]
         with mock.patch.object(gads, "api_call") as api, self.assertRaises(gads.ConfigError) as ctx:
             gads.run_mutate({}, "v26", CID, ops, apply=True, confirm=checksum)
         self.assertIn("--allow-enabled", str(ctx.exception))
+        self.assertNotIn(checksum, str(ctx.exception))
         api.assert_not_called()
         ops[1]["campaignOperation"]["create"]["status"] = "ENABLED"
         with mock.patch.object(gads, "api_call") as api, self.assertRaises(gads.ConfigError):
             gads.run_mutate({}, "v26", CID, ops, apply=True, confirm=gads.build_plan(CID, ops)["checksum"])
         api.assert_not_called()
+        self.assertEqual(self.log_records()[-1]["outcome"], "refused_enabled_campaign")
 
     def test_enabled_campaign_create_applies_with_allow_enabled(self) -> None:
         ops = paused_campaign_ops()
         ops[1]["campaignOperation"]["create"]["status"] = "ENABLED"
+        self.run_mutate(ops)
         checksum = gads.build_plan(CID, ops)["checksum"]
         out, _api = self.run_mutate(ops, apply=True, confirm=checksum, allow_enabled=True)
         self.assertEqual(out["mode"], "APPLIED_LIVE")
 
     def test_confirmed_apply_validates_again_then_commits_and_logs(self) -> None:
         ops = paused_campaign_ops()
+        self.run_mutate(ops)
         checksum = gads.build_plan(CID, ops)["checksum"]
         out, api = self.run_mutate(ops, apply=True, confirm=checksum)
         self.assertEqual(out["mode"], "APPLIED_LIVE")
         flags = [c.args[3]["validateOnly"] for c in api.call_args_list]
         self.assertEqual(flags, [True, False])
-        record = self.log_records()[-1]
+        started, record = self.log_records()[-2:]
+        self.assertEqual(started["outcome"], "send_started")
+        self.assertFalse(started["sent"])
         self.assertEqual(record["outcome"], "applied")
+        self.assertTrue(record["sent"])
         self.assertFalse(record["validate_only"])
         self.assertEqual(record["checksum"], checksum)
+        self.assertEqual(out["result"]["failed"], 0)
 
     def test_cli_round_trip_writes_checksum_sidecar_and_gate_checks_it(self) -> None:
         ops_file = self.tmp / "03-mutate-operations.json"
@@ -228,6 +268,7 @@ class ProposeAndConfirmTests(_Base):
         with (
             mock.patch.object(gads, "load_config", return_value={}),
             mock.patch.object(gads, "api_call", return_value=responses),
+            mock.patch.object(gads, "account_info", return_value={"currency_code": "EUR"}),
             contextlib.redirect_stdout(buf),
         ):
             rc = gads.main(["--audit-log", str(self.log_path), "mutate", CID, "--ops-file", str(ops_file)])
@@ -276,26 +317,38 @@ class AuditLogTests(_Base):
         self.assertEqual(record["customer_id"], CID)
 
     def test_log_is_append_only_jsonl_and_path_honours_xdg_state_home(self) -> None:
-        gads.append_audit(gads.build_audit_record("mutate", CID))
+        gads.append_audit(gads.build_audit_record("mutate", CID, outcome="validated"))
         gads.append_audit(gads.build_audit_record("mutate", CID, outcome="applied"))
-        self.assertEqual([r["outcome"] for r in self.log_records()], ["ok", "applied"])
+        self.assertEqual([r["outcome"] for r in self.log_records()], ["validated", "applied"])
         gads.AUDIT_LOG_OVERRIDE = None
         with mock.patch.dict("os.environ", {"XDG_STATE_HOME": str(self.tmp / "state")}):
             self.assertEqual(gads.audit_log_path(), self.tmp / "state" / "google-ads-skill" / "audit.jsonl")
 
     def test_offline_upload_is_logged(self) -> None:
         leads = self.tmp / "leads.json"
-        leads.write_text(json.dumps([{"conversion_action_id": "1", "conversion_date_time": "x", "gclid": "g"}]))
+        leads.write_text(
+            json.dumps(
+                [
+                    {
+                        "conversion_action_id": "1",
+                        "conversion_date_time": "2026-11-20 14:30:00-08:00",
+                        "gclid": "g-secret-click",
+                    }
+                ]
+            )
+        )
         with (
             mock.patch.object(gads, "load_config", return_value={}),
             mock.patch.object(gads, "api_call", return_value={}),
             contextlib.redirect_stdout(io.StringIO()),
         ):
-            gads.main(["--audit-log", str(self.log_path), "offline-upload", CID, "--leads-file", str(leads)])
+            rc = gads.main(["--audit-log", str(self.log_path), "offline-upload", CID, "--leads-file", str(leads)])
+        self.assertEqual(rc, 0)
         record = self.log_records()[-1]
         self.assertEqual(record["command"], "offline-upload")
+        self.assertEqual(record["outcome"], "validated")
         self.assertEqual(record["op_counts"], {"conversion": {"upload": 1}})
-        self.assertNotIn("gclid", self.log_path.read_text(encoding="utf-8"))
+        self.assertNotIn("g-secret-click", self.log_path.read_text(encoding="utf-8"))
 
 
 def ads_error(status: int, code_key: str | None = None, code: str | None = None, retry_delay: str | None = None) -> Any:
@@ -608,9 +661,9 @@ class ChangesAndUntrustedTests(_Base):
         ):
             rc = gads.main(["changes", CID, "--days", "3"])
         self.assertEqual(rc, 0)
-        self.assertIn("FROM change_event", captured[0])
-        self.assertIn("change_event.change_date_time >=", captured[0])
-        self.assertIn("LIMIT 10000", captured[0])
+        query = next(q for q in captured if "FROM change_event" in q)
+        self.assertIn("change_event.change_date_time >=", query)
+        self.assertIn("LIMIT 10000", query)
         row = json.loads(buf.getvalue())["changes"][0]
         self.assertEqual(row["who"], "ops@example.com")
         self.assertEqual(row["changed_fields"], ["status", "name"])
@@ -655,6 +708,327 @@ class ScopeTests(unittest.TestCase):
             "normalize_phone_e164",
         ):
             self.assertTrue(callable(getattr(gads, name)), name)
+
+
+class AuditCorrectionTests(_Base):
+    def fake_search(self, rows_by_marker: dict[str, list[dict[str, Any]]]) -> Any:
+        def fake(_cfg: Any, _ver: Any, _cid: Any, query: str, **_k: Any) -> list[dict[str, Any]]:
+            for marker, rows in rows_by_marker.items():
+                if marker in query:
+                    return rows
+            return []
+
+        return fake
+
+    def audit(self, rows: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+        with mock.patch.object(gads, "search_stream", self.fake_search(rows)):
+            return gads.run_deep_audit({}, "v26", CID)
+
+    def check(self, report: dict[str, Any], check_id: str) -> dict[str, Any]:
+        return next(c for c in report["checks"] if c["id"] == check_id)
+
+    def campaign(self, cid: str, name: str, strategy: str = "TARGET_SPEND", cap: str | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "id": cid,
+            "name": name,
+            "status": "ENABLED",
+            "advertisingChannelType": "SEARCH",
+            "biddingStrategyType": strategy,
+        }
+        if cap:
+            body["targetSpend"] = {"cpcBidCeilingMicros": cap}
+        return {"campaign": body}
+
+    def keyword(self, cid: str, name: str, text: str, match: str = "EXACT", top: str = "0") -> dict[str, Any]:
+        return {
+            "campaign": {"id": cid, "name": name},
+            "adGroup": {"name": "g"},
+            "adGroupCriterion": {
+                "keyword": {"text": text, "matchType": match},
+                "positionEstimates": {"topOfPageCpcMicros": top},
+            },
+        }
+
+    def test_queries_select_the_campaign_id(self) -> None:
+        for name in ("campaign_criteria", "ads", "search_ad_groups"):
+            self.assertIn("campaign.id", gads._AUDIT_QUERIES[name], name)
+
+    def test_cpc_cap_starvation_counts_same_named_campaigns_separately(self) -> None:
+        rows = {
+            "FROM campaign\n": [self.campaign("1", "Dup", cap="1000000"), self.campaign("2", "Dup", cap="1000000")],
+            "FROM keyword_view": [
+                self.keyword("1", "Dup", "a", top="2000000"),
+                self.keyword("1", "Dup", "b", top="2000000"),
+                self.keyword("2", "Dup", "c", top="2000000"),
+                self.keyword("2", "Dup", "d", top="500000"),
+            ],
+        }
+        starve = self.check(self.audit(rows), "cpc_cap_starvation")
+        self.assertEqual(len(starve["items"]), 2)
+        self.assertEqual(sorted(i["detail"].split(" ")[0] for i in starve["items"]), ["1", "2"])
+        self.assertEqual({i["severity"] for i in starve["items"]}, {"HIGH"})
+        self.assertEqual(starve["status"], "warn")
+        self.assertEqual(
+            starve["items"][0]["detail"].split(" ", 1)[1],
+            "active keyword(s) have a top-of-page CPC estimate above the campaign's Max CPC cap, so the cap can "
+            "keep them out of top-of-page auctions.",
+        )
+
+    def test_cap_of_one_campaign_does_not_apply_to_its_namesake(self) -> None:
+        rows = {
+            "FROM campaign\n": [self.campaign("1", "Dup", cap="1000000"), self.campaign("2", "Dup")],
+            "FROM keyword_view": [
+                self.keyword("1", "Dup", "a", top="2000000"),
+                self.keyword("2", "Dup", "b", top="2000000"),
+            ],
+        }
+        starve = self.check(self.audit(rows), "cpc_cap_starvation")
+        self.assertEqual(len(starve["items"]), 1)
+
+    def test_rsa_coverage_counts_same_named_campaigns_separately(self) -> None:
+        rows = {
+            "FROM ad_group\n": [
+                {"campaign": {"id": "1", "name": "Dup"}, "adGroup": {"id": "10", "name": "One"}},
+                {"campaign": {"id": "2", "name": "Dup"}, "adGroup": {"id": "20", "name": "Two"}},
+            ],
+            "FROM ad_group_ad": [
+                {
+                    "campaign": {"id": "1", "name": "Dup"},
+                    "adGroup": {"id": "10", "name": "One"},
+                    "adGroupAd": {"adStrength": "GOOD", "ad": {"id": "9", "type": "RESPONSIVE_SEARCH_AD"}},
+                },
+            ],
+        }
+        cov = self.check(self.audit(rows), "rsa_coverage")
+        self.assertEqual(
+            [i["detail"] for i in cov["items"]],
+            ["Ad group 'Two' has no enabled responsive search ad rated GOOD or EXCELLENT that is not disapproved."],
+        )
+        self.assertEqual(cov["items"][0]["campaign"], "Dup")
+
+    def test_disapproved_good_rsa_does_not_satisfy_coverage(self) -> None:
+        def ad(ad_id: str, group: str, status: str) -> dict[str, Any]:
+            return {
+                "campaign": {"id": "1", "name": "C"},
+                "adGroup": {"id": group, "name": f"G{group}"},
+                "adGroupAd": {
+                    "adStrength": "EXCELLENT",
+                    "policySummary": {"approvalStatus": status},
+                    "ad": {"id": ad_id, "type": "RESPONSIVE_SEARCH_AD"},
+                },
+            }
+
+        rows = {
+            "FROM ad_group\n": [
+                {"campaign": {"id": "1", "name": "C"}, "adGroup": {"id": "1", "name": "G1"}},
+                {"campaign": {"id": "1", "name": "C"}, "adGroup": {"id": "2", "name": "G2"}},
+            ],
+            "FROM ad_group_ad": [ad("7", "1", "DISAPPROVED"), ad("8", "2", "APPROVED")],
+        }
+        cov = self.check(self.audit(rows), "rsa_coverage")
+        self.assertEqual([i["detail"][:15] for i in cov["items"]], ["Ad group 'G1' h"])
+        self.assertEqual(
+            cov["finding"],
+            "1 enabled Search ad group(s) have no GOOD or EXCELLENT responsive search ad that is not disapproved.",
+        )
+        clean = self.check(
+            self.audit(
+                {"FROM ad_group\n": [rows["FROM ad_group\n"][1]], "FROM ad_group_ad": [ad("8", "2", "APPROVED")]}
+            ),
+            "rsa_coverage",
+        )
+        self.assertEqual(
+            clean["finding"],
+            "Every enabled Search ad group has an enabled, non-disapproved responsive search ad rated GOOD or "
+            "EXCELLENT.",
+        )
+
+    def test_negative_keyword_only_blocks_its_own_campaign(self) -> None:
+        rows = {
+            "FROM campaign\n": [self.campaign("1", "Dup"), self.campaign("2", "Dup")],
+            "FROM keyword_view": [self.keyword("2", "Dup", "shoes")],
+            "FROM campaign_criterion": [
+                {
+                    "campaign": {"id": "1", "name": "Dup"},
+                    "campaignCriterion": {"type": "KEYWORD", "negative": True, "keyword": {"text": "shoes"}},
+                }
+            ],
+        }
+        self.assertEqual(self.check(self.audit(rows), "negative_blocks_active_keyword")["items"], [])
+        rows["FROM campaign_criterion"][0]["campaign"]["id"] = "2"
+        self.assertEqual(len(self.check(self.audit(rows), "negative_blocks_active_keyword")["items"]), 1)
+
+    def test_broad_match_and_breakdown_keep_same_named_campaigns_apart(self) -> None:
+        rows = {
+            "FROM campaign\n": [
+                self.campaign("1", "Dup", strategy="TARGET_CPA"),
+                self.campaign("2", "Dup", strategy="MANUAL_CPC"),
+            ],
+            "FROM keyword_view": [
+                self.keyword("1", "Dup", "a", match="BROAD"),
+                self.keyword("2", "Dup", "b", match="BROAD"),
+            ],
+        }
+        report = self.audit(rows)
+        broad = self.check(report, "broad_match_leak_risk")
+        self.assertEqual(len(broad["items"]), 1)
+        self.assertIn("MANUAL_CPC", broad["items"][0]["detail"])
+        self.assertEqual(set(report["match_type_breakdown"]), {"Dup (1)", "Dup (2)"})
+        self.assertEqual(report["total_active_keywords"], 2)
+
+    def test_overlapping_goals_is_medium_and_does_not_claim_contamination(self) -> None:
+        rows = {
+            "FROM campaign\n": [self.campaign("1", "Mixed"), self.campaign("2", "Mixed")],
+            "FROM conversion_goal_campaign_config": [
+                {
+                    "campaign": {"id": "1", "name": "Mixed"},
+                    "conversionGoalCampaignConfig": {
+                        "customConversionGoal": "customers/1234567890/customConversionGoals/5"
+                    },
+                }
+            ],
+            "FROM campaign_conversion_goal": [
+                {"campaign": {"id": "1", "name": "Mixed"}},
+                {"campaign": {"id": "1", "name": "Mixed"}},
+                {"campaign": {"id": "2", "name": "Mixed"}},
+            ],
+        }
+        check = self.check(self.audit(rows), "overlapping_standard_and_custom_goals")
+        self.assertEqual(len(check["items"]), 1)
+        item = check["items"][0]
+        self.assertEqual(item["severity"], "MEDIUM")
+        self.assertEqual(
+            item["detail"],
+            "Campaign uses custom goal 'customers/1234567890/customConversionGoals/5' and also has 2 biddable "
+            "standard conversion goal row(s). This check does not read which conversion actions the custom goal "
+            "contains, so review whether they overlap.",
+        )
+        self.assertEqual(
+            check["finding"],
+            "1 campaign(s) use a custom goal alongside biddable standard goals; review them for overlap.",
+        )
+        self.assertEqual(
+            check["fix"],
+            "Open each campaign's goals and confirm the custom goal and the biddable standard goals do not count "
+            "the same actions; set biddable=false on any standard goal that duplicates the custom goal.",
+        )
+        self.assertEqual(check["status"], "warn")
+        self.assertEqual(
+            self.check(self.audit({}), "overlapping_standard_and_custom_goals")["finding"],
+            "No campaign mixes a custom goal with biddable standard goals.",
+        )
+
+    def test_empty_upload_summary_does_not_claim_healthy_or_absent(self) -> None:
+        check = self.check(self.audit({}), "conversion_upload_health")
+        self.assertEqual(check["status"], "not_applicable")
+        self.assertEqual(
+            check["finding"],
+            "Google returned no offline conversion upload diagnostics for this account. That can mean no uploads "
+            "were made or no diagnostics are available; it does not show that uploads are healthy.",
+        )
+        self.assertEqual(
+            check["fix"], "If you upload offline conversions, check each conversion action's diagnostics in Google Ads."
+        )
+
+    def test_no_audit_text_says_junk_or_contaminating(self) -> None:
+        source = Path(gads.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("junk", source)
+        self.assertNotIn("contaminat", source)
+        self.assertNotIn("no uploads recorded", source)
+
+
+ORIGINAL_ACQUIRE_RATE_SLOT = gads.acquire_rate_slot
+
+
+class RateLimiterLockTests(_Base):
+    def setUp(self) -> None:
+        super().setUp()
+        cache = self.tmp / "ratecache"
+        buckets = {"general": {"capacity": 1.0, "refill_per_sec": 2.0}}
+        patches = [
+            mock.patch.object(gads, "CACHE_DIR", cache),
+            mock.patch.object(gads, "RATE_STATE_FILE", cache / "rate_buckets.json"),
+            mock.patch.object(gads, "RATE_BUCKETS", buckets),
+            mock.patch.object(gads.time, "time", lambda: 1000.0),
+            mock.patch.object(gads, "_RATE_LOCK_WARNED", False),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.cache = cache
+        self.sleeps: list[float] = []
+
+    def acquire(self) -> float:
+        with mock.patch.object(gads.time, "sleep", self.sleeps.append):
+            return ORIGINAL_ACQUIRE_RATE_SLOT()
+
+    def test_three_back_to_back_calls_reserve_consecutive_slots(self) -> None:
+        self.assertEqual([self.acquire() for _ in range(3)], [0.0, 0.5, 1.0])
+        self.assertEqual(self.sleeps, [0.5, 1.0])
+
+    def test_state_goes_negative_to_reserve_a_future_slot(self) -> None:
+        for _ in range(3):
+            self.acquire()
+        state = json.loads((self.cache / "rate_buckets.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["general"]["tokens"], -2.0)
+
+    def test_lock_file_is_private(self) -> None:
+        self.acquire()
+        lock = self.cache / "rate_buckets.lock"
+        self.assertTrue(lock.exists())
+        self.assertEqual(lock.stat().st_mode & 0o077, 0)
+
+    @unittest.skipIf(gads.fcntl is None, "fcntl is not available")
+    def test_sleep_happens_only_after_the_lock_is_released(self) -> None:
+        events: list[str] = []
+
+        def flock(_fd: int, op: int) -> None:
+            events.append("lock" if op == gads.fcntl.LOCK_EX else "unlock")
+
+        def sleep(_seconds: float) -> None:
+            events.append("sleep")
+
+        with (
+            mock.patch.object(gads.fcntl, "flock", flock),
+            mock.patch.object(gads.time, "sleep", sleep),
+        ):
+            ORIGINAL_ACQUIRE_RATE_SLOT()
+            ORIGINAL_ACQUIRE_RATE_SLOT()
+        self.assertEqual(events, ["lock", "unlock", "lock", "unlock", "sleep"])
+
+    def test_without_lock_primitives_it_runs_unlocked_and_says_so_once(self) -> None:
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(gads, "fcntl", None),
+            mock.patch.object(gads, "msvcrt", None),
+            contextlib.redirect_stderr(stderr),
+        ):
+            first = self.acquire()
+            second = self.acquire()
+        self.assertEqual((first, second), (0.0, 0.5))
+        self.assertEqual(
+            stderr.getvalue().splitlines(),
+            [
+                "[gads rate-shield] No file lock is available on this platform, so parallel runs can exceed the "
+                "rate limit."
+            ],
+        )
+        self.assertFalse((self.cache / "rate_buckets.lock").exists())
+
+    @unittest.skipIf(gads.fcntl is None, "fcntl is not available")
+    def test_a_lock_error_runs_unlocked_with_one_stderr_line(self) -> None:
+        def broken(_fd: int, _op: int) -> None:
+            raise OSError("no locks here")
+
+        stderr = io.StringIO()
+        with mock.patch.object(gads.fcntl, "flock", broken), contextlib.redirect_stderr(stderr):
+            first = self.acquire()
+            second = self.acquire()
+        self.assertEqual((first, second), (0.0, 0.5))
+        lines = stderr.getvalue().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertIn("no locks here", lines[0])
+        self.assertTrue(lines[0].startswith("[gads rate-shield] "))
 
 
 if __name__ == "__main__":

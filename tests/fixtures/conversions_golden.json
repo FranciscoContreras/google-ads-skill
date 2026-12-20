@@ -1,0 +1,153 @@
+{
+  "cases": {
+    "dry_run": {
+      "argv": [
+        "upload",
+        "--input",
+        "<TMP>/rows.jsonl",
+        "--operating-account",
+        "1234567890",
+        "--login-account",
+        "0000000000",
+        "--conversion-action-id",
+        "555",
+        "--config",
+        "<TMP>/google-ads.yaml",
+        "--ledger",
+        "<TMP>/ledger.jsonl"
+      ],
+      "exit_code": 0,
+      "stdout": "{\n  \"ok\": true,\n  \"mode\": \"validate_only\",\n  \"checksum\": \"4d94b84d6159cc9f4905422b51039b01f702062c73108355b79e0ea2a2fe6055\",\n  \"chunks\": [\n    {\n      \"chunk\": 0,\n      \"rows\": [\n        1,\n        2\n      ],\n      \"outcome\": \"validated\"\n    }\n  ],\n  \"rows_ready\": 2,\n  \"dropped\": [],\n  \"warnings\": [],\n  \"consent\": {\n    \"ad_user_data\": {\n      \"granted\": 2,\n      \"denied\": 0,\n      \"unspecified\": 0\n    },\n    \"dropped\": 0\n  },\n  \"next\": \"Review the summary. To send it once, on this machine, within 24 hours: add --send --confirm 4d94b84d6159cc9f4905422b51039b01f702062c73108355b79e0ea2a2fe6055.\"\n}\n",
+      "checksum": "4d94b84d6159cc9f4905422b51039b01f702062c73108355b79e0ea2a2fe6055"
+    },
+    "live_run": {
+      "argv": [
+        "upload",
+        "--input",
+        "<TMP>/rows.jsonl",
+        "--operating-account",
+        "1234567890",
+        "--login-account",
+        "0000000000",
+        "--conversion-action-id",
+        "555",
+        "--config",
+        "<TMP>/google-ads.yaml",
+        "--ledger",
+        "<TMP>/ledger.jsonl",
+        "--send",
+        "--confirm",
+        "4d94b84d6159cc9f4905422b51039b01f702062c73108355b79e0ea2a2fe6055"
+      ],
+      "exit_code": 0,
+      "stdout": "{\n  \"ok\": true,\n  \"mode\": \"send\",\n  \"outcome\": \"accepted\",\n  \"chunks\": [\n    {\n      \"chunk\": 0,\n      \"rows\": [\n        1,\n        2\n      ],\n      \"outcome\": \"accepted\",\n      \"request_id\": \"req-placeholder-1\"\n    }\n  ],\n  \"not_sent_rows\": [],\n  \"dropped\": [],\n  \"warnings\": [],\n  \"consent\": {\n    \"ad_user_data\": {\n      \"granted\": 2,\n      \"denied\": 0,\n      \"unspecified\": 0\n    },\n    \"dropped\": 0\n  },\n  \"ledger\": \"<TMP>/ledger.jsonl\",\n  \"next\": \"Accepted means received, not yet processed. Run conversions.py status --last in a few minutes.\"\n}\n",
+      "checksum": "4d94b84d6159cc9f4905422b51039b01f702062c73108355b79e0ea2a2fe6055"
+    },
+    "wrong_confirm": {
+      "argv": [
+        "upload",
+        "--input",
+        "<TMP>/rows.jsonl",
+        "--operating-account",
+        "1234567890",
+        "--login-account",
+        "0000000000",
+        "--conversion-action-id",
+        "555",
+        "--config",
+        "<TMP>/google-ads.yaml",
+        "--ledger",
+        "<TMP>/ledger.jsonl",
+        "--send",
+        "--confirm",
+        "0000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "exit_code": 2,
+      "stdout": "{\n  \"ok\": false,\n  \"error\": \"Live write refused: --confirm does not match this plan. The input, the options or the accounts changed since the dry run you reviewed. Run the dry run again, review the new plan, then confirm with the checksum it prints.\"\n}\n",
+      "checksum": "4d94b84d6159cc9f4905422b51039b01f702062c73108355b79e0ea2a2fe6055"
+    },
+    "row_error": {
+      "argv": [
+        "upload",
+        "--input",
+        "<TMP>/rows.jsonl",
+        "--operating-account",
+        "1234567890",
+        "--login-account",
+        "0000000000",
+        "--conversion-action-id",
+        "555",
+        "--config",
+        "<TMP>/google-ads.yaml",
+        "--ledger",
+        "<TMP>/ledger.jsonl"
+      ],
+      "exit_code": 2,
+      "stdout": "{\n  \"ok\": false,\n  \"errors\": [\n    {\n      \"row\": 1,\n      \"field\": \"identifier\",\n      \"message\": \"no identifier: provide gclid, gbraid, wbraid, or a usable email, phone or full address.\"\n    }\n  ],\n  \"dropped\": [],\n  \"warnings\": [],\n  \"consent\": {\n    \"ad_user_data\": {\n      \"granted\": 1,\n      \"denied\": 0,\n      \"unspecified\": 0\n    },\n    \"dropped\": 0\n  }\n}\n",
+      "checksum": null
+    },
+    "all_dropped": {
+      "argv": [
+        "upload",
+        "--input",
+        "<TMP>/rows.jsonl",
+        "--operating-account",
+        "1234567890",
+        "--login-account",
+        "0000000000",
+        "--conversion-action-id",
+        "555",
+        "--config",
+        "<TMP>/google-ads.yaml",
+        "--ledger",
+        "<TMP>/ledger.jsonl"
+      ],
+      "exit_code": 2,
+      "stdout": "{\n  \"ok\": false,\n  \"message\": \"No sendable rows.\",\n  \"dropped\": [\n    {\n      \"row\": 1,\n      \"reason\": \"ad_user_data consent is DENIED; not sent\"\n    },\n    {\n      \"row\": 2,\n      \"reason\": \"ad_user_data consent is DENIED; not sent\"\n    }\n  ],\n  \"warnings\": [],\n  \"consent\": {\n    \"ad_user_data\": {\n      \"granted\": 0,\n      \"denied\": 2,\n      \"unspecified\": 0\n    },\n    \"dropped\": 2\n  }\n}\n",
+      "checksum": null
+    },
+    "validate_400": {
+      "argv": [
+        "upload",
+        "--input",
+        "<TMP>/rows.jsonl",
+        "--operating-account",
+        "1234567890",
+        "--login-account",
+        "0000000000",
+        "--conversion-action-id",
+        "555",
+        "--config",
+        "<TMP>/google-ads.yaml",
+        "--ledger",
+        "<TMP>/ledger.jsonl"
+      ],
+      "exit_code": 3,
+      "stdout": "{\n  \"ok\": false,\n  \"mode\": \"validate_only\",\n  \"message\": \"Data Manager API returned HTTP 400.\",\n  \"chunks\": [\n    {\n      \"chunk\": 0,\n      \"rows\": [\n        1,\n        2\n      ],\n      \"outcome\": \"error\",\n      \"message\": \"Data Manager API returned HTTP 400.\",\n      \"http_status\": 400,\n      \"error\": {\n        \"code\": 400,\n        \"status\": \"INVALID_ARGUMENT\",\n        \"message\": \"bad\"\n      }\n    }\n  ],\n  \"dropped\": [],\n  \"warnings\": [],\n  \"consent\": {\n    \"ad_user_data\": {\n      \"granted\": 2,\n      \"denied\": 0,\n      \"unspecified\": 0\n    },\n    \"dropped\": 0\n  }\n}\n",
+      "checksum": null
+    },
+    "live_503": {
+      "argv": [
+        "upload",
+        "--input",
+        "<TMP>/rows.jsonl",
+        "--operating-account",
+        "1234567890",
+        "--login-account",
+        "0000000000",
+        "--conversion-action-id",
+        "555",
+        "--config",
+        "<TMP>/google-ads.yaml",
+        "--ledger",
+        "<TMP>/ledger.jsonl",
+        "--send",
+        "--confirm",
+        "4d94b84d6159cc9f4905422b51039b01f702062c73108355b79e0ea2a2fe6055"
+      ],
+      "exit_code": 7,
+      "stdout": "{\n  \"ok\": false,\n  \"mode\": \"send\",\n  \"outcome\": \"unknown\",\n  \"chunks\": [\n    {\n      \"chunk\": 0,\n      \"rows\": [\n        1,\n        2\n      ],\n      \"outcome\": \"unknown\",\n      \"http_status\": 503,\n      \"message\": \"Data Manager API returned HTTP 503.\",\n      \"error\": {\n        \"message\": \"placeholder\"\n      }\n    }\n  ],\n  \"not_sent_rows\": [],\n  \"dropped\": [],\n  \"warnings\": [],\n  \"consent\": {\n    \"ad_user_data\": {\n      \"granted\": 2,\n      \"denied\": 0,\n      \"unspecified\": 0\n    },\n    \"dropped\": 0\n  },\n  \"ledger\": \"<TMP>/ledger.jsonl\",\n  \"next\": \"The outcome of chunk 0 is unknown: it may have been ingested. Do not re-run the whole file: that would send the accepted rows again, and Google treats a repeated transaction_id as an adjustment that can overwrite the recorded value (https://developers.google.com/data-manager/api/devguides/events/google-ads/conversion-adjustments). Run conversions.py status --last, check the conversion action in Google Ads, and send only the rows that were not accepted, as a new file with its own dry run.\"\n}\n",
+      "checksum": "4d94b84d6159cc9f4905422b51039b01f702062c73108355b79e0ea2a2fe6055"
+    }
+  }
+}

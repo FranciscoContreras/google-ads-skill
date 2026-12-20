@@ -21,7 +21,7 @@ Enabling the API gives the project **Test** access, which only works on test acc
 
 ## Create the OAuth client
 
-1. Go to **APIs & Services → OAuth consent screen** and set the publishing status to **In production**. Refresh tokens issued while an app is in Testing expire after 7 days, which would silently break the skill a week from now.
+1. Go to **APIs & Services → OAuth consent screen** and set the publishing status to **In production**. For an External app in Testing, Google's refresh tokens expire after 7 days ([Google: refresh token expiration](https://developers.google.com/identity/protocols/oauth2#expiration)), which would silently break the skill a week from now.
 2. Go to **APIs & Services → Credentials → Create credentials → OAuth client ID**, choose **Desktop app**, and download the JSON file.
 
 ## Authorize
@@ -53,7 +53,7 @@ Basic applications are reviewed automatically within minutes once your Cloud pro
 python3 scripts/gads.py doctor
 ```
 
-`doctor` checks the credential file's location and permissions, the OAuth login, the API version and the accounts you can reach. A healthy result lists your accessible customer IDs.
+`doctor` checks the credential file's location and permissions, the OAuth login, the API version and the accounts you can reach. A healthy result lists your accessible customer IDs and an empty `security_warnings` list. `doctor --offline` runs the local checks without contacting Google, and `gads.py setup` prints a full offline checklist with the fix for each open item.
 
 If you reach client accounts through a manager account, add the manager's ID to `~/.google-ads.yaml`:
 
@@ -61,7 +61,19 @@ If you reach client accounts through a manager account, add the manager's ID to 
 login_customer_id: 1234567890
 ```
 
-Leave it out when you work on a single account directly.
+Ten digits, or the `123-456-7890` form Google Ads shows. Leave it out when you work on a single account directly.
+
+The same file can hold your market, so commands that need one don't ask every time. The tool never assumes a country or language:
+
+```yaml
+phone_country_code: 44
+default_geo: 2826
+default_language: 1000
+```
+
+`phone_country_code` is used to read phone numbers stored without `+` in conversion uploads; `default_geo` (geo target constant IDs) and `default_language` (a language constant ID) are used by Keyword Planner. A command-line flag overrides the file, and the environment variables `GOOGLE_ADS_PHONE_COUNTRY_CODE`, `GOOGLE_ADS_DEFAULT_GEO` and `GOOGLE_ADS_DEFAULT_LANGUAGE` sit in between.
+
+Where the credentials live, what the tool writes to disk and what to do if a token leaks: [security and setup](../../skills/google-ads/references/security-and-setup.md).
 
 ## Run a first audit
 

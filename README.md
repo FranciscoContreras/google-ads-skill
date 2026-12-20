@@ -16,16 +16,17 @@ Then ask your agent:
 
 ## What it does
 
-Most Google Ads tools for agents either give advice without touching the account, or read the account without a safe way to change it. This one works on the live account, and every change waits for your yes.
+Most Google Ads tools for agents either give advice without touching the account, or read the account without a safe way to change it. This one works on the live account, and a change goes through only with a validated plan and a confirmation that matches it, so an unreviewed change is a deliberate act rather than an accident.
 
 - **Audits built for 2026 accounts.** Conversion goals that train bidding on page views, CPC caps below the market, broad match without Smart Bidding, ad groups with no strong RSA, weak Performance Max asset groups, AI Max status, auto-applied recommendations, call-only ads that stop serving in February 2027. Every finding comes with the fix and a link to Google's documentation.
 - **Search-term cleanup.** Flags DIY, student, job-seeker and free-seeker traffic, and checks new negatives against your active keywords before they go in.
 - **Keyword and budget research** from Keyword Planner volumes and top-of-page CPC ranges, next to Search Console data on what you already win organically.
 - **Ads that pass review.** A linter for responsive search ads covers character limits, exclamation marks, pinning, buzzwords and https URLs. Competitor research links straight into the Google, Meta and LinkedIn ad libraries.
-- **Changes you approve, one by one.** Google validates every write first. You see the plan and a checksum, and nothing applies until you approve that exact plan. New campaigns are created paused, and every dry run and change lands in a local audit log.
+- **Changes you approve, one by one.** Google validates every write first. You see the plan and a checksum, and the apply needs that checksum and that dry run, used once, within 24 hours. A batch that turns a campaign on is refused unless you say so, and every dry run, refusal and change lands in a local audit log.
 - **Tracking that holds up.** A landing-page checker for the Google tag, consent-mode order, click-ID capture, conversion timing and call tracking, plus copy-paste HTML and Next.js code that does it right.
 - **More than one model on every build.** Research, landing-page work and ads changes go to different model families (Claude, Codex, Gemini or Antigravity, whichever you have), and each result is reviewed by a model that didn't write it. With one model installed, or when a handoff fails, the work falls back to the model you're using, under the same checks.
 - **Offline conversions through the Data Manager API,** the route Google now requires for new integrations, with hashing, consent and dry runs built in.
+- **A conversion feedback loop.** `feedback.py` reads your CRM or spreadsheet export through a mapping you write once, works out which lead stages Google has not seen, and plans the upload. The plan can run on a daily schedule; each send waits for your confirmation. It remembers what was sent, never resends a changed value, and reports what Google received and what it processed.
 
 No dependencies: the Python 3.11 standard library and nothing else. No MCP server to host, no vendor account, no `pip install`.
 
@@ -102,13 +103,14 @@ You don't need a developer token (Google retired them on September 9, 2026) or a
 | "Build a Search campaign for this, paused." | An operations file, a dry run, a plan, your approval |
 | "Is conversion tracking on our landing page right?" | `page_check.py`, then fixes from `assets/tracking/` |
 | "Send last month's closed deals back to Google Ads." | `conversions.py` through the Data Manager API |
+| "Tell Google which leads became customers, every week." | `feedback.py`: a mapping, a daily plan, your confirmation |
 
 ## Safety
 
-- **Nothing changes without your approval.** Writes are validated by Google, shown as a plan with a checksum, and applied only with that checksum. If the operations file changes after you approve, the apply is refused.
-- **Credentials stay out of the repo and out of the chat.** They live in `~/.google-ads.yaml` (mode 0600) or environment variables. The tool refuses a config file inside a git repository and never prints tokens, and `secret_guard.py` scans for leaked tokens, keys and customer IDs.
+- **Writes follow one rule.** Campaign changes, legacy conversion uploads and Data Manager uploads are all validated by Google first and shown as a plan with a checksum. The live run needs that checksum and a matching dry run from the same machine, credential and accounts in the last 24 hours, and each dry run works once. If the file changes after the dry run, the apply is refused. A live request is sent once; if no clear answer comes back, the tool says the outcome is unknown and tells you to check the account instead of trying again. The checksum catches changes, it is not a password: anything that can run the tool with your credentials can also run the dry run. See [security and setup](skills/google-ads/references/security-and-setup.md).
+- **Credentials stay out of the repo and out of the chat.** They live in `~/.google-ads.yaml` (mode 0600) or, only when that file does not exist, in environment variables. The tool refuses a config file inside a git repository and never prints tokens. Its own state files (audit log, conversion ledger, dry-run records) are private to your user. `secret_guard.py` scans for leaked tokens, keys and customer IDs.
 - **Untrusted text is labelled.** Search terms, fetched pages and forum posts come back marked as untrusted data, and the skill tells the agent never to follow instructions found inside them.
-- **Narrow permissions.** OAuth scopes are Google Ads, read-only Search Console and GA4, and Data Manager for uploads. `gads.py auth --ads-only` requests Google Ads alone.
+- **Narrow permissions.** OAuth scopes are Google Ads, read-only Search Console and GA4, and Data Manager for uploads. `gads.py auth --ads-only` requests Google Ads alone. That flag narrows scopes; it does not make anything read-only. The Google Ads scope can read and change accounts, so what the tool can change is set by the access level of the Google user you sign in with.
 - **You know what leaves your machine.** Calls go to Google's APIs. Public Reddit and Hacker News searches happen only when you ask for buyer-language research. `page_check.py` fetches the URL you give it and refuses private network addresses.
 - **Every write is logged** to `~/.local/state/google-ads-skill/audit.jsonl`.
 
@@ -124,7 +126,7 @@ skills/google-ads/
 └── assets/        example operations, RSA examples, tracking code, starter negative lists
 ```
 
-The agent reads `SKILL.md` when a Google Ads task comes up, runs the scripts, and opens a reference only when it needs the detail. For builds, `triad_router.py` hands research, site work and ads changes to different installed models, has each result reviewed by another model family, and gates every stage; set `GOOGLE_ADS_SKILL_MODELS=claude` (or `none`) to keep everything on one model. The scripts call the Google Ads REST API (v26), Search Console, GA4 and the Data Manager API directly, with rate limiting, retries on transient errors only, and a dry run before every write.
+The agent reads `SKILL.md` when a Google Ads task comes up, runs the scripts, and opens a reference only when it needs the detail. For builds, `triad_router.py` hands research, site work and ads changes to different installed models, has each result reviewed by another model family, and gates every stage; set `GOOGLE_ADS_SKILL_MODELS=claude` (or `none`) to keep everything on one model. The scripts call the Google Ads REST API (v26), Search Console, GA4 and the Data Manager API directly, with rate limiting, retries on transient errors for reads only, and a dry run before every write.
 
 ## Tutorials
 
@@ -133,6 +135,7 @@ The agent reads `SKILL.md` when a Google Ads task comes up, runs the scripts, an
 - [Launch a Search campaign safely](docs/tutorials/launch-a-search-campaign.md): research, keywords, ads, a paused build, then go live.
 - [Track conversions on a landing page](docs/tutorials/track-landing-page-conversions.md): consent mode, click IDs and conversions fired on confirmed leads.
 - [Send offline conversions](docs/tutorials/send-offline-conversions.md): from CRM export to Data Manager upload and status check.
+- [Close the loop](docs/tutorials/close-the-loop.md): a CRM export mapped once, a daily plan, a confirmed send and a weekly status check.
 
 ## FAQ
 
@@ -149,7 +152,7 @@ Explorer (2,880 operations a day) covers audits and reports on real accounts. Ke
 Yes. Set `login_customer_id` to the manager account's ID. Leave it out for a single account.
 
 **Can the agent change my account on its own?**
-No. The tool won't apply a change without the checksum from a dry run you approved, and it won't create an enabled campaign unless you say so.
+It can, if it runs the steps itself. The tool requires a validated plan and a matching confirmation: an apply needs the checksum from a recent dry run, each dry run works once, and a batch that turns a campaign on is refused unless you pass `--allow-enabled`. That makes an unreviewed change a deliberate act rather than an accident, but the tool cannot make an agent stop and ask you. Tell your agent to show you the plan before it applies anything, and give the signed-in Google user only the access the work needs.
 
 **Does it really use several models?**
 Yes, when you have them. `triad_router.py models` shows what it found. Each build stage goes to a different model family and is reviewed by another; with a single model it falls back to that model under the same gates. Handed-off models never change your account.

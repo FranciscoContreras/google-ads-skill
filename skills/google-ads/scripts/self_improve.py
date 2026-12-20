@@ -101,7 +101,7 @@ def cmd_synthesize(args: argparse.Namespace) -> int:
         target = {
             "search_term_leak": "scripts/gads.py -> WASTE_PATTERNS & assets/universal-negatives.json",
             "conversion_leak": "scripts/gsuite_telemetry.py -> cmd_ga4_funnel diagnostic_flags",
-            "cpc_starvation": "scripts/gads.py -> run_deep_audit check #4",
+            "cpc_starvation": "scripts/gads.py -> run_deep_audit check cpc_cap_starvation",
             "copy_loser": "scripts/research_vault.py -> SLOP_WORDS / lint_rsa_payload",
             "copy_winner": "references/ad-library-and-human-copy.md -> headline buckets",
             "api_constraint": "scripts/gads.py -> NON_RETRYABLE_ADS_CODES / query validator",

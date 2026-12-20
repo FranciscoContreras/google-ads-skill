@@ -44,6 +44,13 @@ advice beyond that; the owner of the site decides where consent is required.
 Not confirmed: the difference between basic and advanced consent mode, and when modelling applies. Read Google's
 consent mode concepts page on support.google.com before stating either to a client.
 
+The templates in `assets/tracking/` keep the four signals as separate values and store the visitor's choice under
+`consent_state` in `localStorage`. The banner calls `applyConsent({ ad_storage, analytics_storage, ad_user_data,
+ad_personalization })` with true or false for each. The templates' own code follows that choice, not the tag's
+defaults: click-id cookies wait for `ad_storage`, and `gtag('set', 'user_data', ...)` waits for `ad_user_data`. If the
+default is granted outside a region, call `applyConsent` for visitors outside it as well; only the Google tag knows
+which region a visitor is in. The conversion events themselves always fire, and the tag applies consent mode to them.
+
 `page_check.py` fails a page whose consent default appears after the first Google tag loader, or lacks any of the four
 keys. It warns, rather than fails, on a GTM-only page with no default, because a consent management platform inside
 GTM may set it.
@@ -59,7 +66,8 @@ less, Interaction to Next Paint 200 ms or less, Cumulative Layout Shift 0.1 or l
 - Tag manager size and the number of tags correlate with worse interaction latency
   (https://web.dev/articles/tag-best-practices). Remove tags nobody reads.
 - In Next.js, put the consent default in the root layout with `next/script` and `strategy="beforeInteractive"`, and the
-  Google tag with `strategy="afterInteractive"`. See `assets/tracking/nextjs/app/layout.tsx`. The `next/script`
+  Google tag with `strategy="afterInteractive"`. See `assets/tracking/nextjs/app/layout.tsx`, which also mounts
+  `AttributionCapture` so the click id is captured on whichever page the visitor lands on. The `next/script`
   strategy names were not re-fetched when the asset was written (not confirmed against current Next.js docs).
 
 ## Tag gateway
@@ -77,17 +85,27 @@ host is consistent with a gateway but does not prove one.
 
 With auto-tagging on, Google appends `gclid` to ad clicks, and `gbraid` or `wbraid` for some iOS traffic
 (https://support.google.com/google-ads/answer/9744275). Offline conversions can only be matched to a click if the id
-was kept. The template in `assets/tracking/landing-page.html`:
+was kept. A `gbraid` is present when someone clicks an ad on the web and is sent to an iOS app; a `wbraid` when someone
+clicks an ad in an iOS app and is sent to a web page
+(https://developers.google.com/google-ads/api/docs/conversions/upload-offline). The templates in `assets/tracking/`:
 
-- reads the three ids from the URL and stores them in a first-party cookie for 90 days,
-- clears the other ids when a new click arrives, so a stale `gbraid` does not travel with a new `gclid`,
-- fills hidden `gclid`, `gbraid` and `wbraid` form inputs on load,
-- posts them to the server with the lead.
+- take one attribution snapshot when the page loads: the three ids from the URL, the time they arrived
+  (`click_captured_at`) and `landing_page_url`, and submit that snapshot with the lead, so a click that lands in
+  another tab later cannot change which click this lead carries,
+- write the ids to first-party cookies for 90 days only once `ad_storage` is granted, and clear them when it is
+  withdrawn; before consent the snapshot lives in memory for the page view and is still sent with the lead, together
+  with both consent states, so the upload step can honour them,
+- clear the other ids when a new click arrives, so a stale `gbraid` does not travel with a new `gclid`,
+- keep the first `click_captured_at` when the same click id is seen again, for example on a reload,
+- record `landing_page_url` as the page's origin and path plus `utm_*`, `gclid`, `gbraid`, `wbraid` and `gad_source`
+  only; other query parameters (which can carry personal data) and the fragment are dropped.
 
-The cookie names and the 90-day lifetime are this skill's choices. Google keeps click ids about 90 days (see the
-offline reference). Not confirmed on a primary page: the lifetime of Google's own `_gcl_aw` and `_gcl_gb` cookies, and
-how Safari link tracking protection treats click ids. If your privacy policy requires consent before storing a cookie,
-run the capture after consent is granted.
+The HTML template carries the snapshot in hidden `gclid`, `gbraid`, `wbraid` and `click_captured_at` inputs and builds
+the request from them. The Next.js form sends it directly and has no hidden inputs.
+
+The cookie names, the 90-day lifetime and waiting for `ad_storage` are this skill's choices. Google keeps click ids
+about 90 days (see the offline reference). Not confirmed on a primary page: the lifetime of Google's own `_gcl_aw` and
+`_gcl_gb` cookies, and how Safari link tracking protection treats click ids.
 
 ## Fire on confirmed success
 
@@ -96,7 +114,13 @@ the button click. A click handler fires for invalid forms, failed requests and d
 
 - Use the lead id as `transaction_id`. Google Ads uses it to avoid counting the same conversion twice
   (https://developers.google.com/tag-platform/gtagjs/reference/events documents `transaction_id` for purchase events).
-- Guard against reloads. The template keeps a per-lead flag in `sessionStorage`.
+  The templates accept only a 2xx response whose `id` is a non-empty string or a finite number. `null`, an empty
+  string, an object or a missing id fires nothing and shows the visitor the error, so the lead can be sent again.
+- Guard against reloads. The template keeps a per-lead flag in `sessionStorage`. After a confirmed lead the form
+  cannot be submitted again.
+- Tracking must never cost a lead. In the templates a malformed cookie, blocked storage, a missing Google tag or a
+  tag that throws cannot stop the request or turn a saved lead into an error: the success message is shown first and
+  the tracking calls run after it, with their errors swallowed.
 - Do not navigate to a thank-you page that fires on every load. If you must, put the lead id in the URL and apply the
   same guard.
 
@@ -113,6 +137,21 @@ Enhanced conversions send hashed customer data with the conversion to improve ma
 present. The gtag `user_data` field list comes from that help page; the developer pages under
 `developers.google.com/tag-platform` did not document `user_data` when checked.
 
+What the templates send, and how it compares with an offline upload of the same lead:
+
+- `user_data` is set only when `ad_user_data` is granted.
+- Phone: both the templates' `toE164` and the upload tools (`gads.py`, `conversions.py`) use the same country table,
+  so the same input gives the same E.164 number. A number typed with a leading `+` is used as written. A number
+  without one is read only when the template's `PHONE_COUNTRY_CODE` (or the tool's `--country-code`) is set, only for
+  countries in the table, and only when it has exactly one valid reading; anything else is left out rather than
+  guessed, because a wrong country prefix can match another person. `PHONE_COUNTRY_CODE` is empty in the templates
+  until you set it, so a national number is kept with the lead but not used for enhanced conversions.
+- Email: the templates send it trimmed and lower-cased and let the Google tag normalise and hash it. The upload tools
+  apply Google's rule themselves: for `gmail.com` and `googlemail.com` only, dots before the `@` and any `+suffix`
+  are removed before hashing
+  (https://developers.google.com/data-manager/api/devguides/concepts/formatting). The two paths match only as far as
+  the tag applies the same rule, which this repository has not verified.
+
 The Ads API follow-up for enhanced conversions for web (uploading hashed identifiers within 24 hours for a WEBPAGE
 action) is described at
 https://developers.google.com/google-ads/api/docs/conversions/enhanced-conversions/web. It is a separate path from
@@ -120,14 +159,22 @@ Data Manager uploads for closed deals.
 
 ## Calls
 
+These are two different conversions, and the templates keep them apart
+(https://support.google.com/google-ads/answer/6100664):
+
 - Calls from the website: the Google tag replaces the number on the page with a Google forwarding number for paid
   visitors, configured with `phone_conversion_number`. The value must match the number on the page exactly
-  (https://support.google.com/google-ads/answer/6095883).
-- Tap-to-call: a click on a `tel:` link can be tracked as its own conversion. It shows intent, not a connected call.
+  (https://support.google.com/google-ads/answer/6095883). It counts a call that lasts at least the minimum length set
+  on the conversion action. Off by default in both templates: `CALL_TRACKING` in the HTML template,
+  `CALL_CONVERSION` and `PHONE_CONVERSION_NUMBER` in `nextjs/lib/gtag.ts`.
+- Clicks on a phone number: a tap on a `tel:` link can be counted as its own conversion. Google counts the click, not
+  a call (https://support.google.com/google-ads/answer/6095878). Off by default: `CALL_CLICK_TRACKING` in the HTML
+  template, `CALL_CLICK_CONVERSION` in `nextjs/lib/gtag.ts`.
 - Call length thresholds belong to the conversion action in the Ads account, not the page. The page cannot show them.
 
 `page_check.py` warns when `tel:` links exist without a `phone_conversion_number`, or when the configured number does
-not appear on the page.
+not appear on the page. It reads the page statically, so it cannot tell whether a configured call conversion is
+switched on.
 
 ## GA4 key events and Ads conversions
 
@@ -155,8 +202,38 @@ python3 skills/google-ads/scripts/page_check.py https://www.example.com/landing
 python3 skills/google-ads/scripts/page_check.py --html-file saved-page.html [--base-url https://www.example.com/]
 ```
 
-Output is JSON. Each check is `pass`, `warn`, `fail` or `unknown`, with a fix and a Google source URL. The exit code is
-0 when nothing failed, 1 when a check failed, 2 when the page could not be fetched.
+Output is JSON. Each check is `pass`, `warn`, `fail`, `unknown` or `not_applicable`, with a fix and a Google source
+URL. The exit code is 0 when nothing failed, 1 when a check failed, 2 when the page could not be fetched or the URL is
+malformed.
+
+- `http_status` comes first. A page that answers 400 or above fails it, and the run exits 1, however good its tags
+  are: a destination that returns an HTTP error breaks Google's destination requirements
+  (https://support.google.com/adspolicy/answer/6368661). A redirect chain is a warning, with each hop and its status
+  as evidence, because a hop can drop the query string and the click id with it. A saved file (`--html-file`) has no
+  status, so the check is `not_applicable`.
+- Only script the browser runs counts. Tag ids and calls in JavaScript comments, in script blocks of another type
+  (`application/ld+json`, `text/plain`), inside `<template>` (at any depth), `<textarea>` or `<title>`, or inside an
+  attribute value are ignored. The checker reads JavaScript with a small lexer, not a full parser, so a `/` right after
+  `}` or after `of`, `yield`, `await`, `let`, `async`, `get`, `set` or `static` can be either division or the start of a
+  regular expression. When a check's result changes with that reading, it reports `unknown` instead of `pass`; confirm
+  those in the browser with Tag Assistant.
+- A `<script>` with no closing `</script>` before the end of the page is not run by browsers, and a page cut off in
+  transit looks the same. A check whose result depends on such a script reports `unknown`.
+- Markup is read the way a browser builds it: a `<form>` inside an open form is ignored and its fields belong to the
+  outer form, the first of two duplicate attributes wins, and `<noscript>` content is ignored because the click-id
+  capture needs scripts anyway.
+- Tag ids inside HTML comments do not count. `form_click_ids` checks every form that can submit a lead. A form that
+  has any input named `gclid`, `gbraid` or `wbraid` always counts. Otherwise a form with a password field is skipped
+  (usually a login), and so is a search form (`role="search"` on the form, or an input of `type="search"`); the
+  detail says how many of each were skipped, and a signup form with a password field needs the inputs too. Each
+  counted form must carry inputs named `gclid`, `gbraid` and `wbraid` (case-insensitive; a nested name such as
+  `lead[gclid]` counts, a look-alike such as `gclid_field` does not; `type="hidden"`, or a text input with the
+  `hidden` attribute), including inputs outside the form tied to it with `form="<form id>"`, and a capture script
+  must exist; otherwise the warning names each form and the ids it lacks. A newsletter or callback form counts: if it
+  never creates a lead you report to Google Ads, ignore its line. A page with no countable form is `unknown`, and the
+  detail mentions forms inside `<noscript>`, which are ignored. A form that sends the ids from bundled JavaScript, like
+  `nextjs/components/LeadForm.tsx`, does not pass; confirm it with a test lead.
+- Malformed markup or script URLs produce check results, not a crash.
 
 - The fetch accepts http and https only, resolves the host and refuses loopback, private, link-local and reserved
   addresses (re-checked on each of at most 5 redirects) unless `--allow-private` is passed. It stops after 15 seconds

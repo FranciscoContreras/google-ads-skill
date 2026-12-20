@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><title>Fixture partial click ids</title>
+<script>
+const p = new URLSearchParams(location.search);
+for (const k of ['gclid','gbraid','wbraid']) { if (p.get(k)) document.cookie = k + '=' + p.get(k); }
+</script></head>
+<body>
+<form action="/one" method="post">
+<input type="email" name="email">
+<input type="hidden" name="gclid" value="">
+<button>Send</button>
+</form>
+<form action="/two" method="post">
+<input type="email" name="email">
+<button>Send</button>
+</form>
+</body></html>

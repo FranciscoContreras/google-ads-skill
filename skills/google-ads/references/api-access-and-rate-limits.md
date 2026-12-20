@@ -63,7 +63,7 @@ Google Ads applies several limits at once:
 
 ### API version
 
-`gads.py` pins `DEFAULT_API_VERSION = "v26"` (released 2026-10-14). Use `--api-version` or `api_version` in the config to override it. Only when the pinned version answers 404 (it has been sunset) does the tool probe older versions, warn on stderr to update the pin, and cache the result for a day. An explicit version never falls back.
+`gads.py` pins `DEFAULT_API_VERSION = "v26"` (released 2026-10-14). Use `--api-version` or `api_version` in the config to override it. Only when the pinned version answers 404 (it has been sunset) does the tool probe older versions, warn on stderr to update the pin, and cache the result for a day. An explicit version never falls back, and neither does a write: the dry run and the live run of `mutate` and `offline-upload` use exactly the version they resolved, and the dry run's record names it, so a plan validated on one version is never applied on another.
 
 ### Use searchStream
 
@@ -83,11 +83,11 @@ WHERE campaign.status = 'ENABLED'
 
 ### Batch mutations with temporary IDs
 
-Create a budget, campaign, ad group and keywords in one `googleAds:mutate` request using temporary negative resource IDs (`customers/{CID}/campaignBudgets/-1`, `customers/{CID}/campaigns/-2`, `customers/{CID}/adGroups/-3`). The request is atomic: if one operation fails, none are applied. Google allows 10,000 operations per request; **this tool splits at 5,000**, a self-imposed cap. See [`assets/atomic-campaign-build.example.json`](../assets/atomic-campaign-build.example.json).
+Create a budget, campaign, ad group and keywords in one `googleAds:mutate` request using temporary negative resource IDs (`customers/{CID}/campaignBudgets/-1`, `customers/{CID}/campaigns/-2`, `customers/{CID}/adGroups/-3`). The request is atomic: if one operation fails, none are applied. Google allows 10,000 operations per request (https://developers.google.com/google-ads/api/docs/best-practices/quotas); **this tool refuses a file with more than 5,000**, a self-imposed cap, and does not split it for you: split it into files you review one by one. See [`assets/atomic-campaign-build.example.json`](../assets/atomic-campaign-build.example.json).
 
 ### Batch Keyword Planner input
 
-Do not call `keyword-planner` in a loop. Pass many keywords in one `generateKeywordHistoricalMetrics` request (`--mode metrics --keywords "kw1,kw2,kw3"`). The tool also keeps a persistent token bucket at about 0.75 requests per second in `$XDG_CACHE_HOME/google-ads-skill/rate_buckets.json` (default `~/.cache/google-ads-skill/`), shared across parallel agent processes.
+Do not call `keyword-planner` in a loop. Pass many keywords in one `generateKeywordHistoricalMetrics` request (`--mode metrics --keywords "kw1,kw2,kw3"`). The tool also keeps a persistent token bucket at about 0.75 requests per second in `$XDG_CACHE_HOME/google-ads-skill/rate_buckets.json` (default `~/.cache/google-ads-skill/`), shared across parallel agent processes. Each process reserves its slot under a file lock and waits after releasing it; on a platform without a file lock the tool says so on stderr.
 
 ### Classify errors before retrying
 
@@ -96,6 +96,8 @@ Retries follow Google's rules (https://developers.google.com/google-ads/api/docs
 - **Retry:** `TRANSIENT_ERROR`, `INTERNAL_ERROR`, `QuotaError.RESOURCE_TEMPORARILY_EXHAUSTED`, and HTTP 429 or 5xx responses that carry no other error code.
 - **Never retry:** `QuotaError.RESOURCE_EXHAUSTED` without a retry delay or with one above 120 seconds (the daily operation limit is spent; the error says it resets after the daily reset, so wait for that). With a delay of 120 seconds or less it is a short burst limit and is retried after that delay. Also never retry authentication, permission, validation or policy errors (`USER_PERMISSION_DENIED`, `AUTHENTICATION_ERROR`, `QUERY_ERROR`, `UNRECOGNIZED_FIELD`, `POLICY_FINDING`, `IMMUTABLE_FIELD`, `CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION`, `CUSTOMER_NOT_ALLOWLISTED_FOR_THIS_FEATURE`, the `DEVELOPER_TOKEN_*` codes). Retrying a permanent error only burns quota.
 - A 401 triggers one token refresh and one more attempt, nothing more.
+- **Live writes are different.** The retries above apply to reads and to `validateOnly` calls. A live `mutate`, `offline-upload` or Data Manager send is made once: only a 401 (token refresh) and a retryable 429 are repeated, because in both cases Google refused the request before processing it. A 5xx, a timeout, a dropped connection or an unreadable answer is recorded as `unknown` (exit 7) and never retried, because the change may already have happened. A live write is never switched to another API version either; the version fallback below applies to reads only.
+- Where Google sends `Retry-After` or a `retryDelay`, the tool waits at least that long (up to 120 seconds).
 
 ### Request IDs and the audit log
 

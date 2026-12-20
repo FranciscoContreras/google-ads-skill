@@ -9,8 +9,22 @@
   `python3 skills/google-ads/scripts/page_check.py --html-file <this file>` on your real page.
 
   Placeholders: G-XXXXXXXXXX (Google Analytics 4 measurement id), AW-XXXXXXXXXX (Google Ads conversion id),
-  LABEL (form conversion label), CALL_LABEL (call-forwarding label), CALL_CLICK_LABEL (tel: click label),
-  and the phone number shown below.
+  LABEL (form conversion label) and the phone number shown below.
+
+  Settings, all off or empty until you set them:
+  - PHONE_COUNTRY_CODE: the country code (for example '44') used to read a phone number typed without a
+    leading +. Left empty, such a number is still sent with the lead but is not used for enhanced conversions.
+    PHONE_RULES lists the countries it can read; scripts/gads.py holds the same table.
+  - CALL_TRACKING: true swaps in a Google forwarding number on paid clicks (CALL_LABEL is that conversion's
+    label). It counts calls that last at least the minimum length set in Google Ads.
+  - CALL_CLICK_TRACKING: true counts taps on the tel: link (CALL_CLICK_LABEL). A tap is not a call.
+
+  Consent: call applyConsent({ ad_storage: true, analytics_storage: true, ad_user_data: true,
+  ad_personalization: true }) from your banner, with true or false for each signal. Click-id cookies are written
+  only once ad_storage is granted; until then the click id is kept in memory for this page view and sent with
+  the lead together with the consent state. user_data is set only once ad_user_data is granted. If you make the
+  default granted outside a region, also call applyConsent for visitors outside it: this page's own code follows
+  applyConsent, not the region default.
 
   Follows these Google pages:
   - Consent mode, default before the tag, update on choice, wait_for_update, region:
@@ -25,12 +39,15 @@
     https://support.google.com/google-ads/answer/13258081
   - Calls from the website, phone_conversion_number must match the number on the page exactly:
     https://support.google.com/google-ads/answer/6095883
+  - Clicks on a phone number are counted as clicks, not calls:
+    https://support.google.com/google-ads/answer/6100664
   - Auto-tagging and click ids (gclid, gbraid, wbraid):
     https://support.google.com/google-ads/answer/9744275
 
   Order matters: consent default, then the Google tag, then everything else. Conversions fire only after the
-  server confirms the lead. Not confirmed on a Google page: the cookie name and 90-day lifetime below are this
-  template's own choices (Google keeps click ids about 90 days).
+  server confirms the lead with an id. Not confirmed on a Google page: the cookie names, the 90-day lifetime and
+  waiting for ad_storage before writing them are this template's own choices (Google keeps click ids about
+  90 days).
 -->
 
 <!-- Consent default. Runs before the Google tag. All four signals. -->
@@ -51,23 +68,161 @@
   //   ad_personalization: 'denied', wait_for_update: 500, region: ['AT', 'BE', 'DE', 'ES', 'FR', 'GB', 'IE', 'IT', 'NL'] });
   // (List every EEA country plus GB; the short list above is only an illustration.)
 
-  // Call this from your consent banner. `granted` is true or false.
-  function applyConsent(granted) {
-    var state = granted ? 'granted' : 'denied';
-    gtag('consent', 'update', {
-      ad_storage: state,
-      analytics_storage: state,
-      ad_user_data: state,
-      ad_personalization: state
-    });
-    try { localStorage.setItem('consent_choice', state); } catch (e) { /* storage blocked */ }
+  var CONSENT_KEY = 'consent_state';
+  var SIGNALS = ['ad_storage', 'analytics_storage', 'ad_user_data', 'ad_personalization'];
+  var CLICK_ID_NAMES = ['gclid', 'gbraid', 'wbraid'];
+  var COOKIE_NAMES = ['gclid', 'gbraid', 'wbraid', 'click_captured_at'];
+  var MAX_AGE = 90 * 24 * 60 * 60;
+  var memoryConsent = blankConsent();
+  var snapshot = { ids: {}, capturedAt: '', fromUrl: false, landingPageUrl: '' };
+
+  function blankConsent() {
+    return { ad_storage: '', analytics_storage: '', ad_user_data: '', ad_personalization: '' };
   }
 
-  // Returning visitor: apply the saved choice straight away.
-  try {
-    var savedChoice = localStorage.getItem('consent_choice');
-    if (savedChoice === 'granted' || savedChoice === 'denied') { applyConsent(savedChoice === 'granted'); }
-  } catch (e) { /* storage blocked */ }
+  function storedConsent() {
+    try {
+      var parsed = JSON.parse(localStorage.getItem(CONSENT_KEY));
+      var state = blankConsent();
+      var known = false;
+      SIGNALS.forEach(function (name) {
+        var value = parsed[name];
+        if (value === 'granted' || value === 'denied') { state[name] = value; known = true; }
+      });
+      return known ? state : null;
+    } catch (e) { return null; }
+  }
+
+  function readConsentState() {
+    var stored = storedConsent();
+    if (stored) { memoryConsent = stored; }
+    var copy = blankConsent();
+    SIGNALS.forEach(function (name) { copy[name] = memoryConsent[name]; });
+    return copy;
+  }
+
+  function cookieSuffix() {
+    try { return '; path=/; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : ''); } catch (e) { return '; path=/; SameSite=Lax'; }
+  }
+
+  function readCookie(name) {
+    try {
+      var match = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
+      return match ? decodeURIComponent(match[1]) : '';
+    } catch (e) { return ''; }
+  }
+
+  function setCookie(name, value) {
+    try { document.cookie = name + '=' + encodeURIComponent(value) + '; max-age=' + MAX_AGE + cookieSuffix(); } catch (e) {}
+  }
+
+  function clearCookie(name) {
+    try { document.cookie = name + '=; max-age=0' + cookieSuffix(); } catch (e) {}
+  }
+
+  function clearClickCookies() {
+    COOKIE_NAMES.forEach(function (name) { clearCookie(name); });
+  }
+
+  function sameIds(a, b) {
+    var keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every(function (key) { return a[key] === b[key]; });
+  }
+
+  function cleanLandingPageUrl() {
+    try {
+      var kept = new URLSearchParams();
+      new URLSearchParams(location.search).forEach(function (value, key) {
+        if (key.indexOf('utm_') === 0 || key === 'gclid' || key === 'gbraid' || key === 'wbraid' || key === 'gad_source') {
+          kept.append(key, value);
+        }
+      });
+      var query = kept.toString();
+      return location.origin + location.pathname + (query ? '?' + query : '');
+    } catch (e) { return ''; }
+  }
+
+  function readStamp() {
+    var value = readCookie('click_captured_at');
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(value)) { return ''; }
+    var time = Date.parse(value);
+    return isFinite(time) && time <= Date.now() ? value : '';
+  }
+
+  function persistAttribution() {
+    if (!snapshot.fromUrl) { return; }
+    var stored = readStamp();
+    if (stored && Date.parse(stored) >= Date.parse(snapshot.capturedAt)) { return; }
+    CLICK_ID_NAMES.forEach(function (name) {
+      if (snapshot.ids[name]) { setCookie(name, snapshot.ids[name]); } else { clearCookie(name); }
+    });
+    setCookie('click_captured_at', snapshot.capturedAt);
+  }
+
+  function takeSnapshot() {
+    var cookiesAllowed = readConsentState().ad_storage === 'granted';
+    var params = new URLSearchParams(location.search);
+    var arrived = CLICK_ID_NAMES.filter(function (name) { return params.get(name); });
+    var cookieIds = {};
+    var cookieCapturedAt = '';
+    if (cookiesAllowed) {
+      CLICK_ID_NAMES.forEach(function (name) {
+        var value = readCookie(name);
+        if (value) { cookieIds[name] = value; }
+      });
+      cookieCapturedAt = readStamp();
+    }
+    if (arrived.length) {
+      arrived.forEach(function (name) { snapshot.ids[name] = params.get(name); });
+      snapshot.fromUrl = true;
+      snapshot.capturedAt = new Date().toISOString();
+      if (cookiesAllowed && cookieCapturedAt && sameIds(cookieIds, snapshot.ids)) { snapshot.capturedAt = cookieCapturedAt; }
+    } else if (cookiesAllowed) {
+      snapshot.ids = cookieIds;
+      snapshot.capturedAt = Object.keys(cookieIds).length ? cookieCapturedAt : '';
+    }
+    if (cookiesAllowed) { persistAttribution(); }
+  }
+
+  function getAttribution() {
+    var out = {};
+    CLICK_ID_NAMES.forEach(function (name) { if (snapshot.ids[name]) { out[name] = snapshot.ids[name]; } });
+    if (Object.keys(out).length) { out.click_captured_at = snapshot.capturedAt; }
+    out.landing_page_url = snapshot.landingPageUrl;
+    return out;
+  }
+
+  function applyConsent(choice) {
+    try {
+      var source = choice || {};
+      var state = blankConsent();
+      var update = {};
+      SIGNALS.forEach(function (name) {
+        state[name] = source[name] === true ? 'granted' : 'denied';
+        update[name] = state[name];
+      });
+      memoryConsent = state;
+      try { gtag('consent', 'update', update); } catch (e) {}
+      try { localStorage.setItem(CONSENT_KEY, JSON.stringify(state)); } catch (e) {}
+      if (state.ad_storage === 'granted') { persistAttribution(); } else { clearClickCookies(); }
+    } catch (e) {}
+  }
+
+  function initTracking() {
+    try {
+      var initial = storedConsent();
+      if (initial) {
+        var known = {};
+        SIGNALS.forEach(function (name) { if (initial[name]) { known[name] = initial[name]; } });
+        gtag('consent', 'update', known);
+      }
+    } catch (e) {}
+    try { takeSnapshot(); } catch (e) {}
+    try { snapshot.landingPageUrl = cleanLandingPageUrl(); } catch (e) {}
+    try { if (readConsentState().ad_storage === 'denied') { clearClickCookies(); } } catch (e) {}
+  }
+
+  initTracking();
 </script>
 
 <!-- Google tag. async so it does not block rendering. -->
@@ -76,50 +231,10 @@
   gtag('js', new Date());
   gtag('config', 'G-XXXXXXXXXX');
   gtag('config', 'AW-XXXXXXXXXX');
-  // Call tracking: swaps the number below for a Google forwarding number on paid clicks.
-  // The value must match the number shown on the page exactly.
-  gtag('config', 'AW-XXXXXXXXXX/CALL_LABEL', { phone_conversion_number: '(555) 010-0100' });
-</script>
-
-<!-- Click-id capture: URL -> first-party cookie (90 days) -> hidden form fields. -->
-<script>
-  (function () {
-    var NAMES = ['gclid', 'gbraid', 'wbraid'];
-    var MAX_AGE = 90 * 24 * 60 * 60;
-    var secure = location.protocol === 'https:' ? '; Secure' : '';
-
-    function setCookie(name, value) {
-      document.cookie = name + '=' + encodeURIComponent(value) + '; max-age=' + MAX_AGE + '; path=/; SameSite=Lax' + secure;
-    }
-    function clearCookie(name) {
-      document.cookie = name + '=; max-age=0; path=/; SameSite=Lax' + secure;
-    }
-    function readCookie(name) {
-      var match = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
-      return match ? decodeURIComponent(match[1]) : '';
-    }
-
-    // A new click replaces the old one completely, so a stale gbraid never rides along with a new gclid.
-    var params = new URLSearchParams(location.search);
-    var arrived = NAMES.filter(function (n) { return params.get(n); });
-    if (arrived.length) {
-      NAMES.forEach(function (n) { return arrived.indexOf(n) >= 0 ? setCookie(n, params.get(n)) : clearCookie(n); });
-      setCookie('click_captured_at', new Date().toISOString());
-    }
-
-    window.getClickIds = function () {
-      var ids = {};
-      NAMES.forEach(function (n) { var v = readCookie(n); if (v) { ids[n] = v; } });
-      return ids;
-    };
-
-    document.addEventListener('DOMContentLoaded', function () {
-      var ids = window.getClickIds();
-      NAMES.forEach(function (n) {
-        document.querySelectorAll('input[name="' + n + '"]').forEach(function (input) { input.value = ids[n] || ''; });
-      });
-    });
-  })();
+  var CALL_TRACKING = false;
+  if (CALL_TRACKING) {
+    gtag('config', 'AW-XXXXXXXXXX/CALL_LABEL', { phone_conversion_number: '(555) 010-0100' });
+  }
 </script>
 </head>
 
@@ -133,99 +248,178 @@
   <input type="hidden" name="gclid" value="">
   <input type="hidden" name="gbraid" value="">
   <input type="hidden" name="wbraid" value="">
+  <input type="hidden" name="click_captured_at" value="">
   <button type="submit">Send</button>
   <p id="lead-status" role="status"></p>
 </form>
 
 <p>Or call <a href="tel:+15550100100">(555) 010-0100</a></p>
 
-<!-- Submit with fetch. Fire conversions only on a 2xx response that returns a lead id. -->
 <script>
-  (function () {
-    var form = document.getElementById('lead-form');
-    var statusEl = document.getElementById('lead-status');
-    var sending = false;
-    var DEFAULT_COUNTRY_CODE = '+1'; // used when the visitor types a national number
+  const PHONE_RULES = {"1": {"trunk": "", "idd": "", "nsn_min": 10, "nsn_max": 10, "reject_leading_zero": true}, "31": {"trunk": "0", "idd": "00", "nsn_min": 9, "nsn_max": 9, "reject_leading_zero": true}, "33": {"trunk": "0", "idd": "00", "nsn_min": 9, "nsn_max": 9, "reject_leading_zero": true}, "34": {"trunk": "", "idd": "00", "nsn_min": 9, "nsn_max": 9, "reject_leading_zero": true}, "39": {"trunk": "", "idd": "00", "nsn_min": 6, "nsn_max": 12, "reject_leading_zero": false}, "44": {"trunk": "0", "idd": "00", "nsn_min": 9, "nsn_max": 10, "reject_leading_zero": true}, "49": {"trunk": "0", "idd": "00", "nsn_min": 5, "nsn_max": 13, "reject_leading_zero": true}, "52": {"trunk": "", "idd": "00", "nsn_min": 10, "nsn_max": 10, "reject_leading_zero": true}, "55": {"trunk": "", "idd": "", "nsn_min": 10, "nsn_max": 11, "reject_leading_zero": true}, "61": {"trunk": "0", "idd": "", "nsn_min": 9, "nsn_max": 9, "reject_leading_zero": true}, "81": {"trunk": "0", "idd": "", "nsn_min": 9, "nsn_max": 10, "reject_leading_zero": true}, "91": {"trunk": "0", "idd": "00", "nsn_min": 10, "nsn_max": 10, "reject_leading_zero": true}};
+  const PHONE_COUNTRY_CODE = '';
 
-    function toE164(raw) {
-      var digits = String(raw || '').replace(/\D/g, '');
-      if (!digits) { return ''; }
-      return String(raw).trim().charAt(0) === '+' ? '+' + digits : DEFAULT_COUNTRY_CODE + digits;
+  function toE164(raw, countryCode) {
+    function international(d) {
+      if (d.length < 8 || d.length > 15 || d.charAt(0) === '0') { return ''; }
+      var codes = Object.keys(PHONE_RULES);
+      for (var i = 0; i < codes.length; i++) {
+        var k = codes[i];
+        if (d.indexOf(k) === 0) { return readable(d.slice(k.length), PHONE_RULES[k]) ? '+' + d : ''; }
+      }
+      return '+' + d;
+    }
+    function readable(n, row) {
+      return n.length >= row.nsn_min && n.length <= row.nsn_max &&
+        !(n.charAt(0) === '0' && (row.trunk === '0' || row.reject_leading_zero));
     }
 
-    function consentValue() {
-      try {
-        var choice = localStorage.getItem('consent_choice');
-        return choice === 'granted' ? 'GRANTED' : choice === 'denied' ? 'DENIED' : 'UNSPECIFIED';
-      } catch (e) { return 'UNSPECIFIED'; }
+    var text = String(raw == null ? '' : raw).trim();
+    if (!/^\+?[0-9 ().-]+$/.test(text)) { return ''; }
+    var digits = text.replace(/[^0-9]/g, '');
+    if (text.charAt(0) === '+') { return international(digits); }
+
+    var cc = String(countryCode == null ? '' : countryCode).trim().replace(/^\+/, '');
+    if (!/^[0-9]{1,3}$/.test(cc) || !Object.prototype.hasOwnProperty.call(PHONE_RULES, cc)) { return ''; }
+    var row = PHONE_RULES[cc];
+    if (digits.indexOf('00') === 0) { return row.idd === '00' ? international(digits.slice(2)) : ''; }
+
+    var nsn = row.trunk === '0' && digits.charAt(0) === '0' ? digits.slice(1) : digits;
+    var national = readable(nsn, row);
+    var rest = digits.slice(cc.length);
+    var typedCode = digits.indexOf(cc) === 0 && readable(rest, row);
+    if (national === typedCode) { return ''; }
+    return '+' + cc + (national ? nsn : rest);
+  }
+</script>
+
+<script>
+  (function () {
+    var CALL_CLICK_TRACKING = false;
+    var CLICK_ID_NAMES = ['gclid', 'gbraid', 'wbraid'];
+    var HIDDEN_NAMES = ['gclid', 'gbraid', 'wbraid', 'click_captured_at'];
+    var LEAD_ERROR = 'Something went wrong. Please try again or call us.';
+    var form = document.getElementById('lead-form');
+    var statusEl = document.getElementById('lead-status');
+    var submitButton = form.querySelector('button[type="submit"]');
+    var sending = false;
+    var done = false;
+
+    function attribution() {
+      try { if (typeof getAttribution === 'function') { return getAttribution(); } } catch (e) {}
+      return {};
+    }
+
+    function consentState() {
+      try { if (typeof readConsentState === 'function') { return readConsentState(); } } catch (e) {}
+      return {};
+    }
+
+    function consentValue(signal) {
+      return signal === 'granted' ? 'GRANTED' : signal === 'denied' ? 'DENIED' : 'UNSPECIFIED';
+    }
+
+    function fieldValue(name) {
+      var el = form.elements.namedItem(name);
+      return el && typeof el.value === 'string' ? el.value : '';
+    }
+
+    function fillHidden() {
+      var snap = attribution();
+      HIDDEN_NAMES.forEach(function (name) {
+        var el = form.elements.namedItem(name);
+        if (el) { el.value = typeof snap[name] === 'string' ? snap[name] : ''; }
+      });
     }
 
     function payload() {
-      var data = {
-        name: form.elements.name.value,
-        email: form.elements.email.value,
-        phone: form.elements.phone.value,
-        landing_page_url: location.href,
-        consent_ad_user_data: consentValue(),
-        consent_ad_personalization: consentValue()
-      };
-      var ids = window.getClickIds();
-      Object.keys(ids).forEach(function (k) { data[k] = ids[k]; });
+      var data = { name: fieldValue('name'), email: fieldValue('email'), phone: fieldValue('phone') };
+      var hasId = false;
+      CLICK_ID_NAMES.forEach(function (name) {
+        var value = fieldValue(name);
+        if (value) { data[name] = value; hasId = true; }
+      });
+      var capturedAt = fieldValue('click_captured_at');
+      if (hasId && capturedAt) { data.click_captured_at = capturedAt; }
+      var landing = attribution().landing_page_url;
+      data.landing_page_url = typeof landing === 'string' ? landing : '';
+      var consent = consentState();
+      data.consent_ad_user_data = consentValue(consent.ad_user_data);
+      data.consent_ad_personalization = consentValue(consent.ad_personalization);
       return data;
     }
 
-    function onLeadConfirmed(leadId, data) {
-      // Reload and double-submit guard: one conversion per lead id per browser session.
-      var key = 'lead_fired_' + leadId;
-      try {
-        if (sessionStorage.getItem(key)) { return; }
-        sessionStorage.setItem(key, '1');
-      } catch (e) { /* storage blocked: the server-side lead id still de-duplicates in Google Ads */ }
-
-      // Enhanced conversions: plaintext here, the tag hashes it. Set before the conversion event.
-      var userData = { email: String(data.email || '').trim().toLowerCase() };
-      var phone = toE164(data.phone);
-      if (phone) { userData.phone_number = phone; }
-      gtag('set', 'user_data', userData);
-
-      // Google Ads conversion. transaction_id is the lead id and de-duplicates repeats.
-      gtag('event', 'conversion', { send_to: 'AW-XXXXXXXXXX/LABEL', transaction_id: leadId });
-
-      // Google Analytics 4 key event. transaction_id is not a documented generate_lead parameter, so none is sent.
-      gtag('event', 'generate_lead');
+    function leadIdFrom(body) {
+      if (!body || typeof body !== 'object' || Array.isArray(body)) { return ''; }
+      if (typeof body.id === 'string') { return body.id.trim() ? body.id : ''; }
+      if (typeof body.id === 'number' && isFinite(body.id)) { return String(body.id); }
+      return '';
     }
+
+    function onLeadConfirmed(leadId, data) {
+      try {
+        var key = 'lead_fired_' + leadId;
+        try {
+          if (sessionStorage.getItem(key)) { return; }
+          sessionStorage.setItem(key, '1');
+        } catch (e) {}
+
+        if (consentState().ad_user_data === 'granted') {
+          var userData = { email: String(data.email || '').trim().toLowerCase() };
+          var phone = toE164(data.phone, PHONE_COUNTRY_CODE);
+          if (phone) { userData.phone_number = phone; }
+          try { if (typeof gtag === 'function') { gtag('set', 'user_data', userData); } } catch (e) {}
+        }
+
+        try {
+          if (typeof gtag === 'function') { gtag('event', 'conversion', { send_to: 'AW-XXXXXXXXXX/LABEL', transaction_id: leadId }); }
+        } catch (e) {}
+
+        try { if (typeof gtag === 'function') { gtag('event', 'generate_lead'); } } catch (e) {}
+      } catch (e) {}
+    }
+
+    try { fillHidden(); } catch (e) {}
 
     form.addEventListener('submit', async function (event) {
       event.preventDefault();
-      if (sending) { return; }
+      if (done || sending) { return; }
       sending = true;
       statusEl.textContent = 'Sending...';
-      var data = payload();
       try {
+        var data = payload();
         var response = await fetch(form.action, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(data)
         });
-        var body = response.ok ? await response.json().catch(function () { return null; }) : null;
-        if (response.ok && body && body.id) {
-          onLeadConfirmed(String(body.id), data);
+        var body = null;
+        if (response.ok) {
+          try { body = await response.json(); } catch (e) { body = null; }
+        }
+        var leadId = response.ok ? leadIdFrom(body) : '';
+        if (leadId !== '') {
+          done = true;
+          submitButton.disabled = true;
           statusEl.textContent = 'Thanks. We will be in touch.';
-          form.reset();
+          onLeadConfirmed(leadId, data);
+          try { form.reset(); } catch (e) {}
         } else {
-          statusEl.textContent = 'Something went wrong. Please try again or call us.';
+          statusEl.textContent = LEAD_ERROR;
         }
       } catch (error) {
-        statusEl.textContent = 'Something went wrong. Please try again or call us.';
+        if (!done) { statusEl.textContent = LEAD_ERROR; }
       } finally {
         sending = false;
       }
     });
 
-    // Tap-to-call. Fires on the tap, which shows intent, not a connected call.
     document.querySelectorAll('a[href^="tel:"]').forEach(function (link) {
       link.addEventListener('click', function () {
-        gtag('event', 'conversion', { send_to: 'AW-XXXXXXXXXX/CALL_CLICK_LABEL' });
+        if (!CALL_CLICK_TRACKING) { return; }
+        try {
+          if (typeof gtag === 'function') { gtag('event', 'conversion', { send_to: 'AW-XXXXXXXXXX/CALL_CLICK_LABEL' }); }
+        } catch (e) {}
       });
     });
   })();
