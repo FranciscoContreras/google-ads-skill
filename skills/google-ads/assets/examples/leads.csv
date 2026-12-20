@@ -1,0 +1,6 @@
+event_time,transaction_id,gclid,gbraid,wbraid,email,phone,first_name,last_name,postal_code,country,conversion_value,currency,consent_ad_user_data,consent_ad_personalization,event_source
+2026-11-20T14:30:00-08:00,L-1001:closed_won,,,example-wbraid-1001,jordan.lee@example.com,+1 555 010 0101,Jordan,Lee,94103,US,1200.00,USD,GRANTED,GRANTED,WEB
+2026-11-21T09:15:00+00:00,L-1002:qualified,,,example-wbraid-1002,sam.patel@example.com,020 7946 0958,,,,,,,GRANTED,DENIED,WEB
+2026-11-22 10:00:00,L-1003:qualified,example-gclid-1003,,,alex.kim@example.com,,,,,,,,GRANTED,GRANTED,WEB
+2026-11-23T16:45:00-05:00,L-1001:closed_won,,,example-wbraid-1004,riley.ng@example.com,,,,,,900,,GRANTED,GRANTED,WEB
+2026-11-24T11:00:00+01:00,L-1005:qualified,,,example-wbraid-1005,ana.silva@example.com,,,,,,,,DENIED,DENIED,WEB

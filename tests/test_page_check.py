@@ -841,10 +841,270 @@ class ScanAndLexTests(unittest.TestCase):
         self.assertEqual(page_check.strip_js_comments(source), division)
 
 
+def html_check(html: str, cid: str) -> dict:
+    return check_by_id(page_check.analyse(html, "test", None), cid)
+
+
+def conversion_page(*send_tos: str) -> str:
+    calls = "\n".join(
+        f"gtag('event', 'conversion', {{ send_to: '{s}', transaction_id: 'a1' }});"
+        if s
+        else "gtag('event', 'conversion', {});"
+        for s in send_tos
+    )
+    return (
+        '<html><head><script async src="https://www.googletagmanager.com/gtag/js?id=G-ABC1234567"></script>'
+        f"<script>{calls}</script></head><body></body></html>"
+    )
+
+
+class PlaceholderIdTests(unittest.TestCase):
+    def test_google_tag_names_placeholders(self) -> None:
+        html = (
+            '<script async src="https://www.googletagmanager.com/gtag/js?id=G-XXXXXXXXXX"></script>'
+            "<script>gtag('config', 'G-XXXXXXXXXX'); gtag('config', 'AW-XXXXXXXXXX/LABEL');</script>"
+        )
+        got = html_check(html, "google_tag")
+        self.assertEqual(got["status"], "fail")
+        self.assertEqual(got["detail"], "Only placeholder tag ids were found: G-XXXXXXXXXX, AW-XXXXXXXXXX.")
+        self.assertEqual(
+            got["fix"], "Replace each placeholder with your own id from Google Analytics, Google Ads or Tag Manager."
+        )
+        self.assertEqual(got["evidence"], ["G-XXXXXXXXXX", "AW-XXXXXXXXXX"])
+
+    def test_placeholder_alone_fails_and_real_id_passes(self) -> None:
+        self.assertEqual(html_check("<script>gtag('config', 'G-XXXXXXXXXX');</script>", "google_tag")["status"], "fail")
+        self.assertEqual(html_check("<script>gtag('config', 'G-ABC1234567');</script>", "google_tag")["status"], "pass")
+
+    def test_no_tag_and_no_placeholder_keeps_existing_fail(self) -> None:
+        got = html_check("<html><body>hello</body></html>", "google_tag")
+        self.assertEqual(got["status"], "fail")
+        self.assertTrue(got["detail"].startswith("No Google tag"))
+
+    def test_ads_conversion_id_names_placeholder(self) -> None:
+        html = "<script>gtag('config', 'G-ABC1234567'); gtag('config', 'AW-XXXXXXXXXX/LABEL');</script>"
+        got = html_check(html, "ads_conversion_id")
+        self.assertEqual(got["status"], "fail")
+        self.assertEqual(got["detail"], "Only the placeholder AW-XXXXXXXXXX was found.")
+        self.assertEqual(
+            got["fix"],
+            "Replace it with the conversion id from the conversion action's tag setup: AW- followed by digits.",
+        )
+        self.assertEqual(got["evidence"], ["AW-XXXXXXXXXX"])
+
+    def test_ads_conversion_id_without_any_placeholder_keeps_existing_fail(self) -> None:
+        got = html_check("<script>gtag('config', 'G-ABC1234567');</script>", "ads_conversion_id")
+        self.assertEqual(got["detail"], "No AW- conversion id found.")
+
+    def test_conversion_events_all_placeholder(self) -> None:
+        got = html_check(conversion_page("AW-XXXXXXXXXX/LABEL", "AW-XXXXXXXXXX/OTHER"), "conversion_events")
+        self.assertEqual(got["status"], "fail")
+        self.assertEqual(got["detail"], "2 conversion call(s) still use a placeholder send_to.")
+        self.assertEqual(
+            got["fix"], "Replace AW-XXXXXXXXXX/LABEL with the conversion id and label from the conversion action."
+        )
+        self.assertEqual(len(got["evidence"]), 2)
+
+    def test_conversion_events_mixed(self) -> None:
+        got = html_check(conversion_page("AW-XXXXXXXXXX/LABEL", ""), "conversion_events")
+        self.assertEqual(got["status"], "fail")
+        self.assertEqual(
+            got["detail"],
+            "1 conversion call(s) lack send_to with an AW-id/label pair and 1 still use a placeholder.",
+        )
+        self.assertEqual(got["fix"], "Use send_to:'AW-XXXXXXXXXX/LABEL' from the conversion action.")
+        self.assertEqual(len(got["evidence"]), 2)
+
+    def test_conversion_events_no_placeholder_keeps_existing_wording(self) -> None:
+        got = html_check(conversion_page("", "AW-/x"), "conversion_events")
+        self.assertEqual(got["detail"], "2 conversion call(s) lack send_to with an AW-id/label pair.")
+        self.assertEqual(got["fix"], "Use send_to:'AW-XXXXXXXXXX/LABEL' from the conversion action.")
+
+    def test_shipped_template_reports_placeholders(self) -> None:
+        template = TESTS_DIR.parent / "skills" / "google-ads" / "assets" / "tracking" / "landing-page.html"
+        result = page_check.analyse(template.read_text(encoding="utf-8"), "test", None)
+        self.assertEqual(result["summary"], {"pass": 6, "warn": 2, "fail": 3, "unknown": 0, "not_applicable": 1})
+        by_id = {c["id"]: c for c in result["checks"]}
+        for cid in ("google_tag", "ads_conversion_id", "conversion_events"):
+            self.assertEqual(by_id[cid]["status"], "fail", cid)
+        self.assertEqual(
+            by_id["google_tag"]["detail"], "Only placeholder tag ids were found: G-XXXXXXXXXX, AW-XXXXXXXXXX."
+        )
+        self.assertEqual(by_id["ads_conversion_id"]["detail"], "Only the placeholder AW-XXXXXXXXXX was found.")
+        self.assertEqual(by_id["conversion_events"]["detail"], "2 conversion call(s) still use a placeholder send_to.")
+
+
+def gtag_page(*ids: str, events: str = "") -> str:
+    configs = "".join(f"gtag('config','{i}');" for i in ids)
+    return (
+        f'<html><head><script async src="https://www.googletagmanager.com/gtag/js?id={ids[0]}"></script>'
+        f"<script>{configs}{events}</script></head><body></body></html>"
+    )
+
+
+def gtm_page(container: str, extra: str = "") -> str:
+    return (
+        "<html><head><script>(function(w,d,s,l,i){var j=d.createElement(s);"
+        "j.src='https://www.googletagmanager.com/gtm.js?id='+i;})"
+        f"(window,document,'script','dataLayer','{container}');{extra}</script></head><body></body></html>"
+    )
+
+
+class PlaceholderRuleTests(unittest.TestCase):
+    LABEL_FIX = "Replace the placeholder label in send_to with the label from the conversion action."
+
+    def test_a_placeholder_label_on_a_real_id_fails(self) -> None:
+        for label in ("LABEL", "CALL_CLICK_LABEL", "YOUR_LABEL", "label", "XXXXXXXXXX", "xxxxxxxxxx"):
+            with self.subTest(label=label):
+                got = html_check(conversion_page(f"AW-1234567890/{label}"), "conversion_events")
+                self.assertEqual(got["status"], "fail")
+                self.assertEqual(got["detail"], "1 conversion call(s) still use a placeholder send_to.")
+                self.assertEqual(got["fix"], self.LABEL_FIX)
+
+    def test_real_labels_pass(self) -> None:
+        for label in ("AbCdEfGhIj-_", "XXAbCdEfGh", "AbCLABELdEf", "ABCDEFGHIJ", "Ab_Cd-Ef12", "XXX9AbCdEf"):
+            with self.subTest(label=label):
+                got = html_check(conversion_page(f"AW-1234567890/{label}"), "conversion_events")
+                self.assertEqual(got["status"], "pass")
+
+    def test_a_placeholder_id_keeps_the_id_fix_even_with_a_real_label(self) -> None:
+        got = html_check(conversion_page("AW-XXXXXXXXXX/AbCdEfGhIj"), "conversion_events")
+        self.assertEqual(got["detail"], "1 conversion call(s) still use a placeholder send_to.")
+        self.assertEqual(
+            got["fix"], "Replace AW-XXXXXXXXXX/LABEL with the conversion id and label from the conversion action."
+        )
+
+    def test_word_placeholders_are_named_and_never_pass(self) -> None:
+        html = gtag_page(
+            "G-YOUR_ID",
+            "AW-YOUR_ID",
+            events="gtag('event','conversion',{send_to:'AW-YOUR_ID/YOUR_LABEL',transaction_id:'a'});",
+        )
+        result = page_check.analyse(html, "test", None)
+        tag = check_by_id(result, "google_tag")
+        self.assertEqual(tag["status"], "fail")
+        self.assertEqual(tag["detail"], "Only placeholder tag ids were found: G-YOUR_ID, AW-YOUR_ID.")
+        self.assertEqual(
+            check_by_id(result, "ads_conversion_id")["detail"], "Only the placeholder AW-YOUR_ID was found."
+        )
+        conv = check_by_id(result, "conversion_events")
+        self.assertEqual(conv["detail"], "1 conversion call(s) still use a placeholder send_to.")
+
+    def test_a_loader_whose_id_cannot_be_read_is_not_a_pass(self) -> None:
+        html = (
+            "<html><head><script>(function(w,d,s,l,i){var j=d.createElement(s);"
+            "j.src='https://www.googletagmanager.com/gtm.js?id='+i;})"
+            "(window,document,'script','dataLayer',window.CONTAINER);</script></head><body></body></html>"
+        )
+        got = html_check(html, "google_tag")
+        self.assertEqual(got["status"], "unknown")
+        self.assertEqual(
+            got["detail"], "A Google tag loader was found, but no tag id could be read from the static HTML."
+        )
+        self.assertEqual(got["fix"], "Confirm in Tag Assistant that the tag loads with your own id.")
+
+    def test_all_zero_ids_are_placeholders(self) -> None:
+        html = gtag_page(
+            "G-0000000000",
+            "AW-0000000000",
+            events="gtag('event','conversion',{send_to:'AW-0000000000/AbCdEfGhIj',transaction_id:'a'});",
+        )
+        got = statuses(html)
+        for cid in ("google_tag", "ads_conversion_id", "conversion_events"):
+            self.assertEqual(got[cid], "fail", cid)
+        self.assertEqual(
+            html_check(html, "google_tag")["detail"],
+            "Only placeholder tag ids were found: G-0000000000, AW-0000000000.",
+        )
+
+    def test_lower_case_runs_are_named_as_placeholders(self) -> None:
+        html = gtag_page(
+            "G-xxxxxxxxxx",
+            "AW-xxxxxxxxxx",
+            events="gtag('event','conversion',{send_to:'AW-xxxxxxxxxx/label',transaction_id:'a'});",
+        )
+        result = page_check.analyse(html, "test", None)
+        self.assertEqual(
+            check_by_id(result, "google_tag")["detail"],
+            "Only placeholder tag ids were found: G-xxxxxxxxxx, AW-xxxxxxxxxx.",
+        )
+        self.assertEqual(
+            check_by_id(result, "ads_conversion_id")["detail"], "Only the placeholder AW-xxxxxxxxxx was found."
+        )
+        self.assertEqual(
+            check_by_id(result, "conversion_events")["detail"], "1 conversion call(s) still use a placeholder send_to."
+        )
+
+    def test_a_placeholder_beside_a_real_id_is_named_in_a_warning(self) -> None:
+        got = html_check(gtag_page("G-AB12CD34EF", "G-XXXXXXXXXX", "AW-1234567890"), "google_tag")
+        self.assertEqual(got["status"], "warn")
+        self.assertEqual(
+            got["detail"],
+            "Found 2 tag id(s); GTM container contents are not visible to this check. "
+            "Placeholder id(s) still on the page: G-XXXXXXXXXX.",
+        )
+        self.assertEqual(got["fix"], "Replace each placeholder with your own id, or remove it.")
+        self.assertEqual(got["evidence"], ["G-AB12CD34EF", "AW-1234567890", "G-XXXXXXXXXX"])
+
+    def test_a_placeholder_ads_id_beside_real_ids_is_named(self) -> None:
+        ads = html_check(gtag_page("G-AB12CD34EF", "AW-1234567890", "AW-XXXXXXXXXX"), "ads_conversion_id")
+        self.assertEqual(ads["status"], "pass")
+        self.assertEqual(ads["detail"], "Found AW-1234567890. Placeholder id(s) still on the page: AW-XXXXXXXXXX.")
+        gtm = page_check.analyse(gtm_page("GTM-ABC1234", "gtag('config','AW-XXXXXXXXXX');"), "test", None)
+        self.assertEqual(check_by_id(gtm, "google_tag")["status"], "warn")
+        ads = check_by_id(gtm, "ads_conversion_id")
+        self.assertEqual(ads["status"], "unknown")
+        self.assertEqual(
+            ads["detail"],
+            "Only a Tag Manager container was found; Ads tags inside it are not visible. "
+            "Placeholder id(s) still on the page: AW-XXXXXXXXXX.",
+        )
+
+    def test_a_placeholder_container_alone_does_not_count_as_tag_manager(self) -> None:
+        result = page_check.analyse(gtm_page("GTM-XXXXXXX"), "test", None)
+        tag = check_by_id(result, "google_tag")
+        self.assertEqual(tag["status"], "fail")
+        self.assertEqual(tag["detail"], "Only placeholder tag ids were found: GTM-XXXXXXX.")
+        ads = check_by_id(result, "ads_conversion_id")
+        self.assertEqual(ads["status"], "fail")
+        self.assertEqual(
+            ads["detail"],
+            "No AW- conversion id found, and GTM-XXXXXXX is a placeholder, so no Tag Manager container can supply one.",
+        )
+        self.assertEqual(check_by_id(result, "enhanced_conversions")["status"], "warn")
+        self.assertEqual(check_by_id(result, "consent_default")["status"], "fail")
+
+    def test_three_or_more_x_is_the_one_run_length_rule(self) -> None:
+        for tid in ("G-XXX", "G-XXXX", "GT-XXXXXXX", "GTM-XXX", "AW-XXX", "G-XXXXXXXXXXXXXXXXXXXX"):
+            with self.subTest(tid=tid):
+                got = html_check(f"<script>gtag('config','{tid}');</script>", "google_tag")
+                self.assertEqual(got["detail"], f"Only placeholder tag ids were found: {tid}.")
+        got = html_check("<script>gtag('config','G-XX');</script>", "google_tag")
+        self.assertTrue(got["detail"].startswith("No Google tag"))
+
+    def test_real_ids_containing_x_are_not_placeholders(self) -> None:
+        ids = ("G-AXB12XCD3X", "G-XXXX1234AB", "G-XXXXXXXXXX9", "GT-XXXXX12", "GTM-XXXX123", "AW-1234567890")
+        got = html_check(gtag_page(*ids), "google_tag")
+        self.assertEqual(got["status"], "pass")
+        self.assertEqual(got["detail"], "Found 6 tag id(s); GTM container contents are not visible to this check.")
+        self.assertEqual(got["evidence"], list(ids[:5]))
+        ads = html_check(gtag_page(*ids), "ads_conversion_id")
+        self.assertEqual(ads["detail"], "Found AW-1234567890.")
+
+    def test_unquoted_look_alikes_in_code_are_not_placeholders(self) -> None:
+        html = gtag_page("G-AB12CD34EF", events="var a=G-xxx,b=GT-FOO_BAR,c=AW-000;")
+        got = html_check(html, "google_tag")
+        self.assertEqual(got["status"], "pass")
+        self.assertEqual(got["evidence"], ["G-AB12CD34EF"])
+
+
 class TemplateAndVaultTests(unittest.TestCase):
     def test_landing_page_template_has_no_failures_once_ids_are_filled(self) -> None:
         template = TESTS_DIR.parent / "skills" / "google-ads" / "assets" / "tracking" / "landing-page.html"
         html = template.read_text(encoding="utf-8").replace("XXXXXXXXXX", "123456789")
+        self.assertEqual(statuses(html)["conversion_events"], "fail")
+        for label in ("CALL_CLICK_LABEL", "CALL_LABEL", "LABEL"):
+            html = html.replace(f"/{label}'", "/AbCdEfGhIj'")
         got = statuses(html)
         self.assertNotIn("fail", got.values())
         self.assertEqual(got["consent_default"], "pass")

@@ -320,7 +320,7 @@ def lint_rsa_payload(rsa: dict[str, Any]) -> dict[str, Any]:
         if h.get("pinnedField") == "HEADLINE_1":
             h1_pins += 1
 
-        for slop in SLOP_WORDS:
+        for slop in sorted(SLOP_WORDS):
             if re.search(rf"\b{re.escape(slop)}\b", low):
                 hard_errors.append(f"Headline #{idx} '{txt}' contains buzzword '{slop}'; rewrite in concrete language.")
         if "—" in txt:
@@ -357,7 +357,7 @@ def lint_rsa_payload(rsa: dict[str, Any]) -> dict[str, Any]:
         if txt.count("!") > 1:
             hard_errors.append(f"Description #{idx} contains multiple '!' characters (Google Ads policy).")
         low = txt.lower()
-        for slop in SLOP_WORDS:
+        for slop in sorted(SLOP_WORDS):
             if re.search(rf"\b{re.escape(slop)}\b", low):
                 hard_errors.append(
                     f"Description #{idx} contains buzzword '{slop}'; replace it with specific proof or an outcome."

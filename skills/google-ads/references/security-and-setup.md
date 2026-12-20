@@ -6,7 +6,7 @@ How this skill holds credentials, what it writes to disk, what its write checks 
 
 `python3 scripts/gads.py onboarding` prints the steps. In short:
 
-1. In a Google Cloud project you control, enable the Google Ads API (and, if you want them, the Search Console, Analytics Admin and Analytics Data APIs).
+1. In a Google Cloud project you control, enable the Google Ads API, the Data Manager API if you will send offline conversions or use `feedback.py`, and, if you want those checks, the Search Console, Analytics Admin and Analytics Data APIs.
 2. Configure the OAuth consent screen. If the app is **External** and its publishing status is **Testing**, Google issues refresh tokens that expire after 7 days ([Google: refresh token expiration](https://developers.google.com/identity/protocols/oauth2#expiration)). Set it to **In production**, or run `auth` again every week.
 3. Create an OAuth client of type **Desktop app** and download its JSON.
 4. Run `python3 scripts/gads.py auth --client-secret-file <downloaded JSON>`. A browser opens, the code comes back to `127.0.0.1`, and the refresh token is written to `~/.google-ads.yaml`. The token covers Google Ads, read-only Search Console and GA4, and the Data Manager API; `--ads-only` asks for the Google Ads scope alone.

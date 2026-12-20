@@ -4,7 +4,7 @@ description: Run Google Ads through the API. Audit accounts, clean up search ter
 license: MIT
 compatibility: Python 3.11 or newer, standard library only. Needs network access to Google APIs and a Google Cloud OAuth client.
 metadata:
-  version: "2.0.0"
+  version: "2.0.1"
   homepage: "https://github.com/FranciscoContreras/google-ads-skill"
 ---
 
@@ -35,7 +35,7 @@ python3 scripts/gads.py doctor
 python3 scripts/gads.py auth --client-secret-file ~/Downloads/client_secret_XXX.json
 ```
 
-Access belongs to the user's Google Cloud project. Developer tokens were retired on 2026-09-09 and are not needed. Test access reaches test accounts only; Explorer reaches production accounts but cannot use Keyword Planner; Basic (15,000 operations a day) is approved automatically after brand verification of the Cloud project. Details: [references/api-access-and-rate-limits.md](references/api-access-and-rate-limits.md).
+Access belongs to the user's Google Cloud project. Developer tokens were sunset on 2026-09-09: Google ignores one if it is sent and will reject them in a future major version, and this tool never sends one. Test access reaches test accounts only; Explorer reaches production accounts but cannot use Keyword Planner, which needs Basic or Standard; Basic (15,000 operations a day) is approved automatically after brand verification of the Cloud project. Details: [references/api-access-and-rate-limits.md](references/api-access-and-rate-limits.md).
 
 ## Scripts
 
@@ -64,7 +64,7 @@ Every command takes `--help`. Customer IDs are 10 digits, written plain or as `1
 ### Clean up search terms
 
 1. `python3 scripts/gads.py search-terms <CID> --days 30` lists search terms and flags DIY, student, job-seeker, free-seeker and login traffic.
-2. Read the whole list, not only the flagged rows. Check each proposed negative against active keywords so it does not block them.
+2. Read the whole list, not only the flagged rows. Check each proposed negative against the active keywords yourself so it does not block them; `mutate` does not check this. After the change, the audit's `negative_blocks_active_keyword` check reports a campaign-level negative with the same text as an active keyword in that campaign, and nothing else.
 3. Write the negatives as operations and follow "Make a change" below. `assets/universal-negatives.json` holds starter lists.
 
 ### Research keywords and budgets
@@ -99,7 +99,7 @@ Creating campaigns, editing bids or budgets, adding negatives, pausing anything:
 
 Since 2026-06-15 Google rejects `UploadClickConversions` from Cloud projects that were not already uploading; new setups use the Data Manager API.
 
-1. Export qualified leads or closed deals with click IDs, time, value and consent; the columns are in [assets/tracking/lead-schema.md](assets/tracking/lead-schema.md).
+1. Export qualified leads or closed deals with click IDs, time, value and consent. [assets/examples/leads.csv](assets/examples/leads.csv) has every column `conversions.py` reads; [assets/tracking/lead-schema.md](assets/tracking/lead-schema.md) maps a lead table onto them. The Data Manager API must be enabled in the Cloud project.
 2. `python3 scripts/conversions.py lint --input leads.csv --country-code <calling code>` (needed when phone numbers are written without `+`), then `upload` with the same flags plus `--operating-account <CID that owns the action> --conversion-action-id <ID>`. Without `--send` it validates every chunk and prints a checksum. An authentication error about scopes means the token predates the Data Manager scope: rerun `gads.py auth`.
 3. After the user approves, run the same `upload` with `--send --confirm <checksum>`, then `status --last`. Exit 6 or 7: do not re-run the file, because a repeated transaction id overwrites the recorded value; follow the output's `next`. Details: [references/offline-conversions.md](references/offline-conversions.md).
 
@@ -129,14 +129,14 @@ These are this skill's defaults, not Google rules. Explain them when they apply,
 
 ## Multi-model builds
 
-Any build that spans research, site or tracking work and ads changes (a new campaign, a landing page with its tracking, a relaunch) uses more than one model by default, so no model grades its own work:
+Any build that spans research, site or tracking work and ads changes (a new campaign, a landing page with its tracking, a relaunch) uses more than one model by default when at least two model families are installed, so each artifact is reviewed by a model of another family. With one family you do and check every stage yourself:
 
-1. `python3 scripts/triad_router.py plan --workspace runs/<name> --mission "..."` detects Claude Code, Codex, Gemini CLI and Antigravity, gives each stage to a different model family, and assigns each stage a reviewer from another family. With only one model available it reverts to the base model (you) for every stage, under the same gates.
+1. `python3 scripts/triad_router.py plan --workspace runs/<name> --mission "..."` detects Claude Code, Codex, Gemini CLI and Antigravity and assigns each stage an author and a reviewer from another family. With three families, each stage gets its own family. With two, site work and ads changes get different families and research shares one. With one, you (the base model) do every stage: the gates still check the artifacts, but no other family reviews them.
 2. For each stage assigned to another model: `python3 scripts/triad_router.py handoff --workspace runs/<name> --lane <research|site_and_tracking|ads_changes> --run`. Exit 10 means that model was missing or failed; do the stage yourself.
 3. Get each artifact reviewed by its assigned reviewer: `handoff --lane <lane> --review --run`, or write `reviews/<lane>.json` yourself when you are the reviewer.
-4. `python3 scripts/triad_router.py verify-gate --workspace runs/<name> --gate all`, then the "Make a change" path with the user's approval. Handed-off models prepare files; they never write to the account.
+4. `python3 scripts/triad_router.py verify-gate --workspace runs/<name> --gate all`, then the "Make a change" path with the user's approval. Handed-off models prepare files, and their briefs forbid applying anything. Nothing stops them technically: they run as the user and can read the user's credential file, so only you, with the user's approval, run an apply.
 
-`GOOGLE_ADS_SKILL_MODELS=claude` limits the build to one model family, and `none` forces the base model alone. Details: [references/review-gates.md](references/review-gates.md).
+A handoff sends the stage's brief to that model's vendor. `GOOGLE_ADS_SKILL_MODELS` is an allow-list of CLIs to hand off to (for example `claude,codex`); the base model always counts as available. `none` forces the base model alone. Details: [references/review-gates.md](references/review-gates.md).
 
 ## Keeping the skill current
 

@@ -8,11 +8,12 @@ You need landing pages that save click IDs and consent with each lead ([Track co
 
 1. **Create a conversion action for the outcome** in Google Ads, for example "Qualified lead" or "Closed deal", with the source set to imports from clicks. Note its ID: the number at the end of the conversion action's URL in Google Ads, or the `conversion_action.id` from `gads.py query`.
 2. **Find the operating account.** It is the Google Ads account that owns that conversion action. A manager account ID doesn't work here.
-3. **Make sure your token has the Data Manager scope.** If you authorized before this feature existed, run `gads.py auth` again; it now requests the scope.
+3. **Enable the Data Manager API** in the Cloud project behind your OAuth client (APIs & Services → Library, or `gcloud services enable datamanager.googleapis.com`). Without it the first upload fails with a permission error.
+4. **Make sure your token has the Data Manager scope.** If you authorized before this feature existed, run `gads.py auth` again; it now requests the scope.
 
 ## Export the leads
 
-Export one row per conversion from your CRM or lead store, as CSV or JSON Lines. The full column list is in `assets/tracking/lead-schema.md`; the essentials:
+Export one row per conversion from your CRM or lead store, as CSV or JSON Lines. `assets/examples/leads.csv` is a sample with made-up leads whose header row is every column the tool reads; `assets/tracking/lead-schema.md` shows how to build those columns from a lead table. The columns:
 
 | Column | Notes |
 | --- | --- |
@@ -22,6 +23,7 @@ Export one row per conversion from your CRM or lead store, as CSV or JSON Lines.
 | `email`, `phone`, `first_name`, `last_name`, `postal_code`, `country` | Raw values; the tool normalises and hashes them before anything leaves your machine |
 | `conversion_value`, `currency` | Deal value in currency units (not micros) and a three-letter code such as `EUR`, both or neither |
 | `consent_ad_user_data`, `consent_ad_personalization` | `GRANTED` or `DENIED`, as captured on the form |
+| `event_source` | Optional: `WEB`, `APP`, `IN_STORE`, `PHONE`, `MESSAGE` or `OTHER`; `upload --event-source` fills empty cells |
 
 Each row needs at least one click ID or one usable identifier.
 
@@ -32,6 +34,8 @@ Phone numbers are safest stored with `+` and the country code. For numbers store
 ```bash
 python3 scripts/conversions.py lint --input leads.csv --country-code 44
 ```
+
+To see what it reports before you have an export, run it on the sample: `python3 scripts/conversions.py lint --input assets/examples/leads.csv`. Three of its five rows are broken on purpose.
 
 `lint` makes no network calls and reads no credentials. It stops on rows with a future time, no identifier, a missing or duplicate `transaction_id`, a value without a currency (or a currency without a value), or an unknown consent value. Rows whose `consent_ad_user_data` is `DENIED` are dropped and counted. It warns about GCLIDs older than 85 days and identifier-only rows older than 60 days, which may no longer import, about rows without ad user data consent, and about phone numbers it skipped. If your file has no consent columns, pass `--default-consent GRANTED` or `DENIED` only when you know the answer for every row; it fills in each signal a row leaves empty. Whether you need consent for a given person is for your consent records and Google's policies to answer, not the tool.
 

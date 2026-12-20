@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/FranciscoContreras/google-ads-skill/security/advisories/new
+    about: Report it privately. Do not open a public issue for a vulnerability or a leaked credential.
+  - name: Setup and access questions
+    url: https://github.com/FranciscoContreras/google-ads-skill/blob/main/docs/tutorials/connect-your-account.md
+    about: Cloud project, OAuth, access levels and the first read-only audit, step by step.

@@ -240,9 +240,13 @@ TAG_NAME_RE = re.compile(r"[^\s/>]*")
 QUOTE_OR_END_RE = re.compile(r"""[>"']""")
 NON_NEWLINE_RE = re.compile(r"[^\n]")
 ATTR_RE = re.compile(r"""([a-zA-Z_:][-\w:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?""")
-LOADER_RE = re.compile(r"(?:/gtag/js|/gtm\.js)\?[^\"'\s>]*\bid=((?:G|AW|GT|GTM)-[A-Za-z0-9]+)", re.I)
+LOADER_RE = re.compile(r"(?:/gtag/js|/gtm\.js)\?[^\"'\s>]*\bid=((?:G|AW|GT|GTM)-[A-Za-z0-9_]+)", re.I)
 INLINE_GTM_RE = re.compile(r"googletagmanager\.com/gtm\.js", re.I)
 TAG_ID_RE = re.compile(r"\b(AW-\d{6,}|GT-[A-Z0-9]{5,}|G-[A-Z0-9]{6,}|GTM-[A-Z0-9]{4,})\b")
+PLACEHOLDER_BODY = r"X{3,}|x{3,}|0{3,}|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[a-z][a-z0-9]*(?:_[a-z0-9]+)+"
+PLACEHOLDER_ID_RE = re.compile(rf"(?:AW|GTM|GT|G)-(?:{PLACEHOLDER_BODY})")
+PLACEHOLDER_RE = re.compile(rf"""(?:(?<=['"`])|(?<=id=))((?:AW|GTM|GT|G)-(?:{PLACEHOLDER_BODY}))\b""")
+PLACEHOLDER_LABEL_RE = re.compile(r"X{3,}|x{3,}|0{3,}|LABEL|label|[A-Z]+(?:_[A-Z]+)+|[a-z]+(?:_[a-z]+)+")
 CONSENT_DEFAULT_RE = re.compile(r"""['"]consent['"]\s*,\s*['"]default['"]""")
 CONVERSION_RE = re.compile(r"""gtag\(\s*['"]event['"]\s*,\s*['"]conversion['"]""")
 USER_DATA_RE = re.compile(r"""['"]user_data['"]|\bsha256_(?:email|phone)|\buser_data\s*:""")
@@ -701,17 +705,22 @@ def collect_info(
             kind = "gtm" if "/gtm.js" in src.lower() else "gtag"
         elif not src and INLINE_GTM_RE.search(body):
             kind = "gtm"
-            ids = re.findall(r"GTM-[A-Z0-9]{4,}", body)
+            ids = re.findall(r"GTM-[A-Za-z0-9_]{3,}", body)
             tag_id = ids[0] if ids else None
         if kind:
             host = safe_hostname(src) if src else None
             loaders.append({**s, "kind": kind, "tag_id": tag_id, "host": host})
 
     all_ids: list[str] = []
+    placeholders: list[str] = []
     for s in scripts:
-        for tid in TAG_ID_RE.findall(s["src"] + " " + s["body"]):
-            if tid not in all_ids:
-                all_ids.append(tid)
+        script_text = s["src"] + " " + s["body"]
+        found = [(m.start(), m.group(1)) for m in TAG_ID_RE.finditer(script_text)]
+        found += [(m.start(), m.group(1)) for m in PLACEHOLDER_RE.finditer(script_text)]
+        for _, tid in sorted(found):
+            bucket = placeholders if PLACEHOLDER_ID_RE.fullmatch(tid) else all_ids
+            if tid not in bucket:
+                bucket.append(tid)
     aw_ids = [i for i in all_ids if i.startswith("AW-")]
     gtm_ids = [i for i in all_ids if i.startswith("GTM-")]
 
@@ -757,6 +766,7 @@ def collect_info(
     return {
         "loaders": loaders,
         "all_ids": all_ids,
+        "placeholders": placeholders,
         "aw_ids": aw_ids,
         "gtm_ids": gtm_ids,
         "consent_defaults": consent_defaults,
@@ -863,6 +873,15 @@ def form_kind(form: dict[str, Any]) -> str:
     return "lead"
 
 
+def send_to_placeholder(send_to: str) -> str:
+    conversion_id, _, label = send_to.strip().partition("/")
+    if PLACEHOLDER_ID_RE.fullmatch(conversion_id):
+        return "id"
+    if PLACEHOLDER_LABEL_RE.fullmatch(label):
+        return "label"
+    return ""
+
+
 def sentences(*parts: str) -> str:
     return " ".join(p if p.endswith(".") else p + "." for p in parts if p)
 
@@ -886,21 +905,58 @@ def run_checks(
 ) -> list[dict[str, Any]]:
     loaders = info["loaders"]
     gtag_loaders = [loader for loader in loaders if loader["kind"] == "gtag"]
-    has_gtm = bool(info["gtm_ids"]) or any(loader["kind"] == "gtm" for loader in loaders)
-    has_tag = bool(loaders) or bool([i for i in info["all_ids"] if not i.startswith("GTM-")]) or has_gtm
+    placeholders = info["placeholders"]
+    aw_placeholders = [p for p in placeholders if p.startswith("AW-")]
+    gtm_placeholders = [p for p in placeholders if p.startswith("GTM-")]
+    placeholder_note = f"Placeholder id(s) still on the page: {', '.join(placeholders)}." if placeholders else ""
+    aw_placeholder_note = (
+        f"Placeholder id(s) still on the page: {', '.join(aw_placeholders)}." if aw_placeholders else ""
+    )
+    real_loaders = [loader for loader in loaders if not PLACEHOLDER_ID_RE.fullmatch(loader["tag_id"] or "")]
+    has_gtm = bool(info["gtm_ids"]) or any(loader["kind"] == "gtm" for loader in real_loaders)
+    has_tag = bool(loaders) or bool(info["all_ids"]) or bool(placeholders)
     out: list[dict[str, Any]] = [http_status_check(fetch_meta)]
 
-    # Google tag present
-    if loaders or info["all_ids"]:
+    if info["all_ids"]:
         out.append(
             check(
                 "google_tag",
                 "Google tag present",
-                "pass",
-                f"Found {len(info['all_ids'])} tag id(s); GTM container contents are not visible to this check.",
-                "None.",
+                "warn" if placeholders else "pass",
+                sentences(
+                    f"Found {len(info['all_ids'])} tag id(s); GTM container contents are not visible to this check.",
+                    placeholder_note,
+                ),
+                "Replace each placeholder with your own id, or remove it." if placeholders else "None.",
                 SRC_INSTALL,
-                info["all_ids"],
+                info["all_ids"] + placeholders,
+            )
+        )
+    elif real_loaders:
+        out.append(
+            check(
+                "google_tag",
+                "Google tag present",
+                "unknown",
+                sentences(
+                    "A Google tag loader was found, but no tag id could be read from the static HTML.",
+                    placeholder_note,
+                ),
+                "Confirm in Tag Assistant that the tag loads with your own id.",
+                SRC_INSTALL,
+                placeholders,
+            )
+        )
+    elif placeholders:
+        out.append(
+            check(
+                "google_tag",
+                "Google tag present",
+                "fail",
+                f"Only placeholder tag ids were found: {', '.join(placeholders)}.",
+                "Replace each placeholder with your own id from Google Analytics, Google Ads or Tag Manager.",
+                SRC_INSTALL,
+                placeholders,
             )
         )
     else:
@@ -998,7 +1054,7 @@ def run_checks(
                 "ads_conversion_id",
                 "Google Ads conversion id present",
                 "pass",
-                f"Found {', '.join(info['aw_ids'][:3])}.",
+                sentences(f"Found {', '.join(info['aw_ids'][:3])}.", aw_placeholder_note),
                 "None.",
                 SRC_INSTALL,
             )
@@ -1009,9 +1065,23 @@ def run_checks(
                 "ads_conversion_id",
                 "Google Ads conversion id present",
                 "unknown",
-                "Only a Tag Manager container was found; Ads tags inside it are not visible.",
+                sentences(
+                    "Only a Tag Manager container was found; Ads tags inside it are not visible.", aw_placeholder_note
+                ),
                 "Confirm in Tag Assistant that the Ads conversion tag fires.",
                 SRC_INSTALL,
+            )
+        )
+    elif aw_placeholders:
+        out.append(
+            check(
+                "ads_conversion_id",
+                "Google Ads conversion id present",
+                "fail",
+                f"Only the placeholder {aw_placeholders[0]} was found.",
+                "Replace it with the conversion id from the conversion action's tag setup: AW- followed by digits.",
+                SRC_INSTALL,
+                aw_placeholders,
             )
         )
     else:
@@ -1020,7 +1090,12 @@ def run_checks(
                 "ads_conversion_id",
                 "Google Ads conversion id present",
                 "fail",
-                "No AW- conversion id found.",
+                (
+                    f"No AW- conversion id found, and {', '.join(gtm_placeholders)} is a placeholder, "
+                    "so no Tag Manager container can supply one."
+                    if gtm_placeholders
+                    else "No AW- conversion id found."
+                ),
                 "Add the Google Ads tag (AW-...) from the conversion action's tag setup.",
                 SRC_INSTALL,
             )
@@ -1041,16 +1116,37 @@ def run_checks(
             )
         )
     else:
-        bad_send = [c for c in convs if not (c["send_to"] and re.search(r"AW-\d+/\S+", c["send_to"].group(1)))]
+        kinds = [send_to_placeholder(c["send_to"].group(1)) if c["send_to"] else "" for c in convs]
+        placeholder_calls = [c for c, kind in zip(convs, kinds, strict=True) if kind]
+        bad_send = [
+            c
+            for c, kind in zip(convs, kinds, strict=True)
+            if kind or not (c["send_to"] and re.search(r"AW-\d+/\S+", c["send_to"].group(1)))
+        ]
         no_tx = [c for c in convs if not c["has_transaction_id"]]
         if bad_send:
+            other_calls = len(bad_send) - len(placeholder_calls)
+            send_detail = f"{len(bad_send)} conversion call(s) lack send_to with an AW-id/label pair."
+            send_fix = "Use send_to:'AW-XXXXXXXXXX/LABEL' from the conversion action."
+            if placeholder_calls and not other_calls:
+                send_detail = f"{len(placeholder_calls)} conversion call(s) still use a placeholder send_to."
+                send_fix = (
+                    "Replace AW-XXXXXXXXXX/LABEL with the conversion id and label from the conversion action."
+                    if "id" in kinds
+                    else "Replace the placeholder label in send_to with the label from the conversion action."
+                )
+            elif placeholder_calls:
+                send_detail = (
+                    f"{other_calls} conversion call(s) lack send_to with an AW-id/label pair "
+                    f"and {len(placeholder_calls)} still use a placeholder."
+                )
             out.append(
                 check(
                     "conversion_events",
                     "Conversion events carry send_to with a label and a transaction_id",
                     "fail",
-                    f"{len(bad_send)} conversion call(s) lack send_to with an AW-id/label pair.",
-                    "Use send_to:'AW-XXXXXXXXXX/LABEL' from the conversion action.",
+                    send_detail,
+                    send_fix,
                     SRC_EVENTS,
                     [c["call"] for c in bad_send],
                 )

@@ -39,7 +39,13 @@ click id travels with the lead together with the two consent states above.
 
 ## Upload row
 
-One row per stage change, in the CSV or JSON Lines that `conversions.py` reads:
+The columns above are what you store. The file `conversions.py` reads uses different names, one row per stage change, in CSV or JSON Lines. Its header row is exactly the one in [`../examples/leads.csv`](../examples/leads.csv):
+
+```text
+event_time,transaction_id,gclid,gbraid,wbraid,email,phone,first_name,last_name,postal_code,country,conversion_value,currency,consent_ad_user_data,consent_ad_personalization,event_source
+```
+
+Each upload column is built from the stored columns like this:
 
 | Upload column | Built from |
 | --- | --- |

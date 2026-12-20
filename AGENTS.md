@@ -24,4 +24,5 @@ claude plugin validate . --strict
 - Keep `SKILL.md` short; put detail in `references/`. Its `name` must match its folder.
 - The plugin name (`google-ads`) and the marketplace name (`google-ads-skill`) must stay in sync across manifests. Bump versions together (see CONTRIBUTING.md).
 - Every account write and upload goes through the write contract in `scripts/write_guard.py` (dry run, single-use approval, `--confirm`, audit intent, sent once). Don't add another path, and never retry a live write.
-- Exit codes: 0 ok, 2 refused or invalid, 6 partial failure, 7 outcome unknown. After 6 or 7, never re-run the same command; read the account back first.
+- Exit codes: 0 ok, 2 refused or invalid, 6 partial failure, 7 outcome unknown. After 6 or 7, never re-run the same command; read the account back first. Script-specific: `conversions.py` 3 API error, 4 quota, 5 authentication; `feedback.py` 8 a plan is ready; `research_vault.py lint-rsa` and `page_check.py` 1 when a check fails; `triad_router.py` 10 when a handoff fell back to the base model.
+- `tests/test_readme.py` pins the output the README prints. A changed message in those commands means updating the README block too.

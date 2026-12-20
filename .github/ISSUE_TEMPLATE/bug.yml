@@ -11,9 +11,23 @@ body:
     id: command
     attributes:
       label: Command or script
-      description: For example `conversions.py upload`, `page_check.py`, `gads.py audit`.
+      description: The full command with ids replaced, for example `python3 skills/google-ads/scripts/gads.py audit 1234567890 --days 30`.
     validations:
       required: true
+  - type: input
+    id: version
+    attributes:
+      label: Skill version
+      description: The `version` in `skills/google-ads/SKILL.md`, or the release you installed, for example 2.0.1.
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Agent, if one ran the command
+      description: For example Claude Code, Codex or Gemini CLI, with its version. Leave empty if you ran it yourself.
+    validations:
+      required: false
   - type: textarea
     id: expected
     attributes:
@@ -24,12 +38,13 @@ body:
     id: actual
     attributes:
       label: What happened
-      description: Include the exit code and the error text, with ids and tokens removed.
+      description: Include the exit code and the error text, with ids and tokens removed. Exit 6 (partial failure) and 7 (outcome unknown) mean something may already have reached Google; say whether you checked the account afterwards.
     validations:
       required: true
   - type: input
     id: environment
     attributes:
       label: Python version and operating system
+      description: The scripts need Python 3.11 or newer; `python3 --version` prints it.
     validations:
       required: true

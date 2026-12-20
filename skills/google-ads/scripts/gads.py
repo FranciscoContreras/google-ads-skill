@@ -3333,6 +3333,7 @@ account is not required either.
 
 2. ENABLE THE GOOGLE ADS API
    APIs & Services -> Library -> "Google Ads API" -> Enable.
+   For conversions.py and feedback.py: Data Manager API.
    Optional, for gsuite_telemetry.py: Search Console API, Google Analytics Admin
    API, Google Analytics Data API.
    Enabling the API gives Test access, which only works on test accounts.

@@ -2,6 +2,38 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [2.0.1] - 2026-12-20
+
+A documentation release. The README and the docs said several things the code does not do; this release makes the words match the code and adds tests that keep the README's printed output true.
+
+### Corrected
+
+- **Negative keywords.** The README said new negatives are "checked against your active keywords before they go in". Nothing in the tool does that. It now says the skill tells the agent to make that check, that `mutate` does not enforce it, and that the audit's `negative_blocks_active_keyword` check reports a conflict after the change. SKILL.md, the search-terms tutorial and the review-gates reference say the same.
+- **Handed-off models.** The README said they "never change your account", and SKILL.md that they "never write to the account". They run as your user and can read `~/.google-ads.yaml`; what keeps the apply step with you is their brief and the dry-run-and-checksum rule. The README, SKILL.md and the review-gates reference now say that, and that a handoff sends the stage's brief to that model's vendor. The README names exactly what is removed from their environment (`GOOGLE_APPLICATION_CREDENTIALS` and every `GOOGLE_ADS_*` variable except the three locale settings) and what is kept.
+- **Multi-model builds.** The wording promised a different model family for every stage. It now says what happens with three families installed (each stage its own), two (site work and ads changes on different families, research sharing one, every stage reviewed by the other family) and one (the base model does every stage, the gates check the files, no second-family review), in the README, SKILL.md and the review-gates reference. `GOOGLE_ADS_SKILL_MODELS` is described as the allow-list it is.
+- **Supported agents.** The README named Cursor, GitHub Copilot and OpenCode, which nothing in the repository shows. It now names the routes the repository carries files for (the Claude Code plugin, the Gemini CLI extension manifest and `install.sh` with its two install paths), leads with the third-party `npx skills add` route, checked with version 1.11.0, which installs the skill folder only, and says what any other agent needs to use the skill.
+- **The linter demo.** The README showed 6 hard errors and 2 warnings where the linter prints 12 and 4. It now shows the full output and the exit status.
+- **The Data Manager API** was missing from every list of APIs to enable. It is now in the README, the connect tutorial and its `gcloud` command, the offline-conversions tutorial, the access and security references, and the `gads.py onboarding` steps.
+- **Lead columns.** `lead-schema.md` listed the stored lead columns and the offline-conversions tutorial the upload columns, without saying which file the tool reads. Both now point at one header row.
+- **The opening promise.** The first sentence said nothing changes until "you have confirmed it", which the tool cannot enforce on an agent. It now says what the tool enforces: a change applies only with a plan Google has validated and the checksum of that plan. The social preview carries the same sentence.
+- **Search Console and GA4.** `gsuite_telemetry.py` was said to compare its data "with paid keywords"; no subcommand reads them. The README now says it lists the queries a site ranks for and compares paid and organic conversion rates, and that the agent does the comparison with paid keywords.
+- **After exit 7 from `feedback.py send`** the README gave the general advice; it now gives the feedback loop's own procedure: check the account, then `feedback.py resolve` each held item, never resend.
+- **Smaller statements.** Developer tokens are described as the reference does (sunset on September 9, 2026, ignored if sent, to be rejected in a future version, never sent by this tool) in the README, SKILL.md and the connect tutorial. Keyword Planner needs Basic or Standard. An unsourced definition of AI Max is gone. Two feedback stages may share a conversion action (the plan warns), consent may come from a mapping default, only the lead conversion waits for the server, the linter checks rules without predicting Google's review, and `human_conversion_score` is explained.
+- **The illustrative safe-write example** sat inside the section that promises every command runs offline from a clone; it now has its own section next to Safety.
+- `CONTRIBUTING.md` gives paths from the repository root and says how to update a README output block.
+- The Claude apps archive is named after the tag (`google-ads-vX.Y.Z.zip`), the feedback schedule is described as printing a job rather than installing one, the live-request rule names its two exceptions (a 401 and a retryable 429), and the README gives the exit codes and what to do after 6 or 7.
+
+### Added
+
+- `skills/google-ads/assets/examples/leads.csv`, a sample offline-conversions file with made-up leads, and a "Try it without an account" section in the README with three offline commands and their real output.
+- `tests/test_readme.py`, which runs every command the README prints and compares the output with the page, replays the illustrative safe-write run through the offline test transport, and checks that every relative link in the Markdown files resolves.
+- `CODE_OF_CONDUCT.md` (Contributor Covenant 3.0), an issue-template `config.yml` that routes vulnerabilities to private reporting, a terminal capture and a social preview image under `docs/assets/`.
+
+### Changed
+
+- `page_check.py` treats placeholder ids and labels (X runs in either case, all zeros, words such as `YOUR_ID`, `LABEL` and `CALL_CLICK_LABEL`) as unfilled: the Google tag, conversion id and conversion event checks name the placeholder they found, never pass without a real id, and mention a placeholder left beside a real one.
+- CI runs `ruff format --check`, which CONTRIBUTING already required. The pull request template lists the secret scan CI runs, and the bug form asks for the skill version and the agent.
+
 ## [2.0.0] - 2026-12-20
 
 A safety and correctness release. Existing commands no longer invent money, mix credentials, turn campaigns on unnoticed, accept a live write that was never validated, repeat an ambiguous live write, or report a partial failure as success, and nothing assumes a US, USD or English account. Output shapes and the write rules change, hence the major version.

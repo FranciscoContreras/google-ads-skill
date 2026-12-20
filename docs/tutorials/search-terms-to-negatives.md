@@ -24,7 +24,7 @@ For each candidate, choose the narrowest negative that stops it:
 - **Exact match** blocks one query and nothing else. Use it when the words also appear in good searches.
 - Put negatives at the **campaign** level when the term is wrong for the whole campaign, at the **ad group** level when it belongs in another ad group of yours.
 
-Then check every negative against your active keywords. A negative that matches one of your own keywords blocks it; the audit reports this as `negative_blocks_active_keyword`. `assets/universal-negatives.json` holds starter lists for common junk.
+Then check every negative against your active keywords, or ask the agent to. A negative that matches one of your own keywords blocks it, and nothing in the tool stops such a negative from being applied. After the change, the audit reports a campaign-level negative with the same text as an active keyword in that campaign as `negative_blocks_active_keyword`; it does not look at ad-group negatives or shared lists. `assets/universal-negatives.json` holds starter lists for common junk.
 
 ## Write the operations
 

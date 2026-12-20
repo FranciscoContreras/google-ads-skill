@@ -26,5 +26,6 @@ body:
     id: safety
     attributes:
       label: Safety
+      description: Optional. Tick it if the change would touch the account or credentials, so it gets the write-path review.
       options:
-        - label: This would write to an account, handle credentials or upload conversions.
+        - label: The change would write to an account, handle credentials or upload conversions.

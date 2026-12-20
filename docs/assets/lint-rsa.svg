@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="400" viewBox="0 0 940 400" role="img" xml:space="preserve">
+<title>Terminal: the RSA linter on the shipped bad example prints passed false, a human conversion score of 0 and 12 hard errors, among them a 31-character URL path, an http final URL and the buzzword 'seamless' in headline 1, plus 4 warnings, and exits with status 1.</title>
+<rect x="0.5" y="0.5" width="939" height="399" rx="10" ry="10" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+<g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" fill="#e6edf3" xml:space="preserve">
+<text x="20" y="35" xml:space="preserve"><tspan fill="#3fb950">$ </tspan>python3 skills/google-ads/scripts/research_vault.py lint-rsa skills/google-ads/assets/examples/rsa-bad.json</text>
+<text x="20" y="55" xml:space="preserve">{</text>
+<text x="20" y="75" xml:space="preserve">  <tspan fill="#79c0ff">"label"</tspan>: <tspan fill="#a5d6ff">"rsa"</tspan>,</text>
+<text x="20" y="95" xml:space="preserve">  <tspan fill="#79c0ff">"passed"</tspan>: <tspan fill="#ff7b72">false</tspan>,</text>
+<text x="20" y="115" xml:space="preserve">  <tspan fill="#79c0ff">"human_conversion_score"</tspan>: <tspan fill="#ffa657">0</tspan>,</text>
+<text x="20" y="135" xml:space="preserve">  <tspan fill="#79c0ff">"headline_count"</tspan>: <tspan fill="#ffa657">5</tspan>,</text>
+<text x="20" y="155" xml:space="preserve">  <tspan fill="#79c0ff">"description_count"</tspan>: <tspan fill="#ffa657">2</tspan>,</text>
+<text x="20" y="175" xml:space="preserve">  <tspan fill="#79c0ff">"proof_signals_detected"</tspan>: <tspan fill="#ffa657">0</tspan>,</text>
+<text x="20" y="195" xml:space="preserve">  <tspan fill="#79c0ff">"risk_reversal_signals_detected"</tspan>: <tspan fill="#ffa657">2</tspan>,</text>
+<text x="20" y="215" xml:space="preserve">  <tspan fill="#79c0ff">"hard_errors"</tspan>: [</text>
+<text x="20" y="235" xml:space="preserve">    <tspan fill="#a5d6ff">"path1 'commercial-hvac-repair-services' is 31 chars (Google Ads hard limit is 15)."</tspan>,</text>
+<text x="20" y="255" xml:space="preserve">    <tspan fill="#a5d6ff">"finalUrl 'http://www.example.com/services' must use https://."</tspan>,</text>
+<text x="20" y="275" xml:space="preserve">    <tspan fill="#a5d6ff">"Headline #1 'Unlock Seamless HVAC Synergy' contains buzzword 'seamless'; rewrite in concrete language."</tspan>,</text>
+<text x="20" y="295" xml:space="preserve">    <tspan fill="#8b949e" font-style="italic">[cut: 9 more hard errors, then 4 warnings]</tspan></text>
+<text x="20" y="315" xml:space="preserve">  ]</text>
+<text x="20" y="335" xml:space="preserve">}</text>
+<text x="20" y="355" xml:space="preserve"><tspan fill="#3fb950">$ </tspan>echo $?</text>
+<text x="20" y="375" xml:space="preserve"><tspan fill="#ff7b72">1</tspan></text>
+</g>
+</svg>

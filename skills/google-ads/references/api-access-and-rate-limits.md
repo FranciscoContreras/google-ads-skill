@@ -7,10 +7,11 @@ Two topics: how to get access to the Google Ads API (and Search Console and GA4 
 Access belongs to the **Google Cloud project that owns your OAuth client**. Developer tokens were sunset on 2026-09-09: sending one is optional and ignored, and Google will reject them in a future major version. This tool does not require or send one. A manager (MCC) account is no longer required either; `login_customer_id` is only needed when you reach accounts through a manager account, and the header is sent only when it is set.
 
 1. **Create a Google Cloud project** at https://console.cloud.google.com/.
-2. **Enable the Google Ads API** (APIs & Services, Library). This gives Test access, which works on test accounts only. For `gsuite_telemetry.py` also enable the Search Console API, Google Analytics Admin API and Google Analytics Data API:
+2. **Enable the Google Ads API** (APIs & Services, Library). This gives Test access, which works on test accounts only. For `conversions.py` and `feedback.py` also enable the Data Manager API, and for `gsuite_telemetry.py` the Search Console API, Google Analytics Admin API and Google Analytics Data API:
    ```bash
    gcloud services enable \
      googleads.googleapis.com \
+     datamanager.googleapis.com \
      searchconsole.googleapis.com \
      analyticsadmin.googleapis.com \
      analyticsdata.googleapis.com

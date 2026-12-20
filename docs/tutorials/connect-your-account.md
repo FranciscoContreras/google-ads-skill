@@ -6,15 +6,15 @@ You need a Google account with access to the Google Ads account you want to mana
 
 ## Create a Google Cloud project
 
-Access to the Google Ads API belongs to a Google Cloud project, the one that owns your OAuth client. Google retired developer tokens on September 9, 2026, so there is nothing to request in the Google Ads interface, and you don't need a manager account.
+Access to the Google Ads API belongs to a Google Cloud project, the one that owns your OAuth client. Google sunset developer tokens on September 9, 2026: one that is sent is ignored, Google plans to reject them in a future API version, and this tool never sends one. So there is nothing to request in the Google Ads interface, and you don't need a manager account.
 
 1. Open [Google Cloud Console](https://console.cloud.google.com/) and create a project, or pick one you already use.
 2. Go to **APIs & Services → Library**, search for **Google Ads API** and enable it.
-3. If you want Search Console and GA4 checks, enable the **Search Console API**, **Google Analytics Admin API** and **Google Analytics Data API** as well. With the gcloud CLI:
+3. If you will send offline conversions or use the feedback loop, enable the **Data Manager API**. If you want Search Console and GA4 checks, enable the **Search Console API**, **Google Analytics Admin API** and **Google Analytics Data API** as well. With the gcloud CLI, all of them at once:
 
    ```bash
-   gcloud services enable googleads.googleapis.com searchconsole.googleapis.com \
-     analyticsadmin.googleapis.com analyticsdata.googleapis.com
+   gcloud services enable googleads.googleapis.com datamanager.googleapis.com \
+     searchconsole.googleapis.com analyticsadmin.googleapis.com analyticsdata.googleapis.com
    ```
 
 Enabling the API gives the project **Test** access, which only works on test accounts. You'll apply for production access below.
